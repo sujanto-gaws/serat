@@ -376,6 +376,21 @@ pub enum ExtractionReason {
     StartFailed,
 }
 
+/// Why the index is behind, as the user is told (architecture 3.1.2, rule 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum BehindCause {
+    /// Another program is using the index.
+    Locked,
+    /// No room on the disk.
+    DiskFull,
+    /// The index may not be written.
+    ReadOnly,
+    /// Anything else, damage included.
+    Other,
+}
+
 /// `index_status() -> IndexStatus`
 ///
 /// Serves NFR-PRF-01, NFR-REL-02. A poll returning the same value the event
@@ -474,6 +489,12 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unread_notes: Option<u32>,
+    /// Search is behind (task #423; FR-VLT-04, FR-NAV-02, NFR-USE-01): the index has not
+    /// taken in changes for 10 seconds, or is damaged, and still answers from what it
+    /// stored before. Present only while `state` is `Ready`; absent means it is not behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub behind: Option<BehindCause>,
     /// Whether text is being extracted from binaries (task #294; FR-BIN-07, FR-BIN-10,
     /// NFR-USE-03, ADR-0024 Amendment 3). Absent until the extraction queue has been
     /// started, which is after the index is `Ready` and caught up, and with no vault

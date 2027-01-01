@@ -19,6 +19,7 @@
 //! those crates from depending on each other. Schema registry and
 //! extraction types arrived in P2; SQ types arrive with the phase that needs them.
 
+pub mod address;
 pub mod block;
 pub mod coerce;
 pub mod error;
@@ -41,9 +42,10 @@ pub mod traits;
 pub mod tree;
 pub mod verbatim;
 
+pub use address::{Address, Places, read_address};
 pub use block::{Block, BlockKind};
 pub use coerce::ScalarKind;
-pub use error::{IndexError, ParseError, SeratError, VaultError};
+pub use error::{IndexCause, IndexError, IndexErrorKind, ParseError, SeratError, VaultError};
 pub use extract::{
     AssetExtractor, AssetLocator, ExtractedBlock, ExtractedBlocks, ExtractionOutcome,
     ExtractorVersion,

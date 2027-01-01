@@ -1,0 +1,586 @@
+//! The vault's folder goes away, or another one takes its place (task #399).
+#![allow(clippy::disallowed_methods)] // Test code reads and builds its own fixtures.
+
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use serat_core::{ContentHash, VaultPath};
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use crate::folder::{
+    NOT_RECOGNISED, NOT_THERE, Step, TokenKeeper, create_below, is_token_name, not_there,
+    serat_dir_with,
+};
+use crate::{Edit, Expect, Position, Vault, VaultError, hash_bytes};
+
+const NOTES: [&str; 2] = ["top.md", "notes/a.md"];
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    root: PathBuf,
+    vault: Vault,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("fixture");
+        let root = dir.path().join("vault");
+        fs::create_dir_all(root.join("notes")).expect("fixture");
+        for note in NOTES {
+            fs::write(root.join(note), "old\n").expect("fixture");
+        }
+        let vault = Vault::open(&root).expect("open");
+        Self { dir, root, vault }
+    }
+
+    /// The drive goes: the vault's folder is elsewhere.
+    fn away(&self) -> PathBuf {
+        let away = self.dir.path().join("away");
+        fs::rename(&self.root, &away).expect("move");
+        away
+    }
+
+    /// An empty folder stands where it was, as a mount point does.
+    fn empty_in_place(&self) -> PathBuf {
+        let away = self.away();
+        fs::create_dir(&self.root).expect("empty");
+        away
+    }
+
+    fn back(&self, away: &Path) {
+        let _ = fs::remove_dir_all(&self.root);
+        fs::rename(away, &self.root).expect("return");
+    }
+
+    fn save(&self, note: &str) -> Result<(), VaultError> {
+        let now = fs::read(self.root.join(note)).unwrap_or_else(|_| b"old\n".to_vec());
+        self.vault
+            .write_patch(&path(note), hash_bytes(&now), &[edit()])
+            .map(|_| ())
+    }
+
+    fn new_note(&self, note: &str) -> Result<ContentHash, VaultError> {
+        self.vault
+            .write_atomic_if(&path(note), Expect::Absent, b"new\n")
+            .map(|written| written.hash)
+    }
+
+    fn tokens(&self, root: &Path) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(root.join(".serat")) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| is_token_name(name))
+            .collect()
+    }
+}
+
+fn path(note: &str) -> VaultPath {
+    VaultPath::new(note).expect("path")
+}
+
+fn edit() -> Edit {
+    let at = Position { line: 0, col: 0 };
+    Edit {
+        from: at,
+        to: at,
+        insert: "x".to_owned(),
+    }
+}
+
+fn said(result: Result<impl std::fmt::Debug, VaultError>) -> String {
+    match result {
+        Err(VaultError::Io { message, .. }) => message,
+        other => panic!("not refused as the folder: {other:?}"),
+    }
+}
+
+fn is_empty(dir: &Path) -> bool {
+    fs::read_dir(dir).expect("dir").next().is_none()
+}
+
+/// Every write there is, against a folder that must not be written to.
+fn refuses_every_write(f: &Fixture, message: &str) {
+    for note in NOTES {
+        assert_eq!(said(f.save(note)), message, "{note}");
+    }
+    for note in ["new.md", "notes/new.md", "deep/er/new.md"] {
+        assert_eq!(said(f.new_note(note)), message, "{note}");
+        assert_eq!(said(f.vault.write_atomic(&path(note), b"new\n")), message);
+    }
+    assert_eq!(said(f.vault.append_gitignore_entry()), message);
+    assert_eq!(
+        said(f.vault.update_prefs(|_| Some(b"{}".to_vec()))),
+        message
+    );
+    assert_eq!(
+        said(f.vault.update_history(|_| Some(b"{}".to_vec()))),
+        message
+    );
+}
+
+#[test]
+fn nothing_is_made_where_a_missing_folder_was() {
+    let f = Fixture::new();
+    let away = f.away();
+    refuses_every_write(&f, NOT_THERE);
+    assert!(!f.root.exists());
+    f.back(&away);
+    f.save("top.md").expect("back");
+    f.new_note("deep/er/new.md").expect("back");
+}
+
+#[test]
+fn nothing_is_written_into_an_empty_folder_in_its_place() {
+    let f = Fixture::new();
+    let away = f.empty_in_place();
+    refuses_every_write(&f, NOT_RECOGNISED);
+    assert!(is_empty(&f.root));
+    f.back(&away);
+    f.save("notes/a.md").expect("back");
+}
+
+#[test]
+fn a_note_that_is_really_gone_is_still_not_found() {
+    let f = Fixture::new();
+    fs::remove_file(f.root.join("top.md")).expect("delete");
+    let answer = f
+        .vault
+        .write_patch(&path("top.md"), hash_bytes(b"old\n"), &[edit()]);
+    assert!(
+        matches!(answer, Err(VaultError::NotFound { .. })),
+        "{answer:?}"
+    );
+}
+
+/// The temporary file goes away with the folder: a stand-in where the rename would
+/// look, so that only the check can refuse it.
+fn stand_in_temporaries(from: &Path, to: &Path) {
+    for entry in fs::read_dir(from).expect("away").flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(".serat-tmp-") {
+            fs::copy(entry.path(), to.join(name)).expect("copy");
+        }
+    }
+}
+
+/// The drive goes after the first check, when the temporary file is written: for a
+/// note in the root both it and the rename would succeed in the empty folder.
+#[test]
+fn a_folder_swapped_before_the_rename_gets_neither_note_nor_temporary_file() {
+    for note in NOTES {
+        for whole in [false, true] {
+            let f = Fixture::new();
+            let away = f.dir.path().join("away");
+            let swap = || {
+                fs::rename(&f.root, &away).expect("move");
+                fs::create_dir_all(f.root.join("notes")).expect("other");
+                stand_in_temporaries(&away, &f.root);
+                stand_in_temporaries(&away.join("notes"), &f.root.join("notes"));
+            };
+            let answer = if whole {
+                f.vault
+                    .write_atomic_hooked(&path(note), b"new\n", None, swap)
+            } else {
+                // The swap comes after the re-hash, which reads the real note.
+                f.vault.write_patch_hooked(
+                    &path(note),
+                    hash_bytes(b"old\n"),
+                    &[edit()],
+                    || {},
+                    swap,
+                )
+            };
+            assert_eq!(said(answer), NOT_RECOGNISED, "{note} {whole}");
+            assert!(is_empty(&f.root.join("notes")), "{note} {whole}");
+            assert_eq!(fs::read_dir(&f.root).expect("other").count(), 1);
+            assert_eq!(fs::read(away.join(note)).expect("kept"), b"old\n");
+        }
+    }
+}
+
+#[test]
+fn the_gitignore_offer_asks_again_before_its_rename() {
+    let f = Fixture::new();
+    let answer = f.vault.append_gitignore_hooked(|_| {
+        let away = f.empty_in_place();
+        stand_in_temporaries(&away, &f.root);
+    });
+    assert_eq!(said(answer), NOT_RECOGNISED);
+    assert!(is_empty(&f.root));
+}
+
+#[test]
+fn prefs_and_history_ask_again_before_their_rename() {
+    for history in [false, true] {
+        let f = Fixture::new();
+        let mut swapped = false;
+        let update = |_: Option<&[u8]>| {
+            if !swapped {
+                swapped = true;
+                f.empty_in_place();
+                fs::create_dir(f.root.join(".serat")).expect("other");
+            }
+            Some(b"{}".to_vec())
+        };
+        let answer = if history {
+            f.vault.update_history(update)
+        } else {
+            f.vault.update_prefs(update)
+        };
+        assert_eq!(said(answer), NOT_RECOGNISED);
+        assert!(is_empty(&f.root.join(".serat")));
+    }
+}
+
+#[test]
+fn only_folders_below_the_root_are_made() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let root = dir.path().join("gone");
+    let err = create_below(&root, &root.join("a/b")).expect_err("no root");
+    assert_eq!(err.kind(), ErrorKind::NotFound);
+    assert!(!root.exists());
+    create_below(&root, &root).expect("nothing to make");
+    assert!(!root.exists());
+}
+
+#[test]
+fn a_vault_without_an_identity_asks_only_for_a_folder() {
+    let mut f = Fixture::new();
+    f.vault = f.vault.clone().without_identity();
+    f.empty_in_place();
+    f.new_note("new.md").expect("cannot tell");
+    fs::remove_dir_all(&f.root).expect("gone");
+    assert_eq!(said(f.new_note("other.md")), NOT_THERE);
+}
+
+/// #405: at the first open of a vault the index lock makes `.serat/` while prefs or
+/// history are about to.
+#[test]
+fn serat_made_by_another_thread_between_the_look_and_the_creation_is_a_success() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let serat = dir.path().join(".serat");
+    let made = serat_dir_with(&serat, || fs::create_dir(&serat).expect("the other thread"));
+    assert!(!made.expect("there"), "this call did not make it");
+
+    // Only a real folder: a link or a file that appeared there is not one.
+    let file = dir.path().join("file");
+    serat_dir_with(&file, || fs::write(&file, "x").expect("a file")).expect_err("a file");
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        serat_dir_with(&link, || {
+            std::os::unix::fs::symlink(&serat, &link).expect("a link");
+        })
+        .expect_err("a link");
+    }
+}
+
+#[test]
+fn a_file_at_serat_is_not_a_folder_that_is_missing() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let serat = dir.path().join(".serat");
+    fs::write(&serat, "x").expect("a file");
+    let err = serat_dir_with(&serat, || {}).expect_err("a file");
+    assert_eq!(err.kind(), ErrorKind::NotADirectory);
+}
+
+/// Looking under a file says `NotADirectory` on Linux and `NotFound` on Windows: the
+/// check must answer the same for both.
+#[test]
+fn both_answers_for_a_path_under_a_file_say_not_there() {
+    for kind in [ErrorKind::NotFound, ErrorKind::NotADirectory] {
+        assert!(not_there(&kind.into()), "{kind:?}");
+    }
+    for kind in [ErrorKind::PermissionDenied, ErrorKind::Other] {
+        assert!(!not_there(&kind.into()), "{kind:?}");
+    }
+}
+
+// --- The token. ---
+
+/// A keeper whose steps are reported, with `at` run at each.
+fn keep(f: &Fixture, at: impl Fn(Step) + Send + 'static) -> (TokenKeeper, Receiver<Step>) {
+    let (tx, rx): (Sender<Step>, _) = channel();
+    let keeper = f.vault.keep_folder_token_with(Duration::ZERO, move |step| {
+        at(step);
+        let _ = tx.send(step);
+    });
+    (keeper, rx)
+}
+
+fn idle(steps: &Receiver<Step>) {
+    while steps
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the token's thread")
+        != Step::Waiting
+    {}
+}
+
+/// Put a folder of another identity at the root, holding what `from` holds of
+/// `.serat/`: a drive that came back under another device number.
+fn another_identity(f: &Fixture, with_token: bool) -> PathBuf {
+    let away = f.away();
+    fs::create_dir_all(f.root.join("notes")).expect("other");
+    for note in NOTES {
+        fs::write(f.root.join(note), "old\n").expect("other");
+    }
+    if with_token {
+        fs::create_dir(f.root.join(".serat")).expect("other");
+        for name in f.tokens(&away) {
+            fs::write(f.root.join(".serat").join(name), "").expect("other");
+        }
+    }
+    away
+}
+
+#[test]
+fn another_identity_with_the_token_is_the_vault_from_then_on() {
+    let f = Fixture::new();
+    let (keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    assert_eq!(f.tokens(&f.root).len(), 1);
+    another_identity(&f, true);
+    f.save("top.md").expect("save");
+    idle(&steps);
+    // The identity is accepted: losing the token changes nothing now.
+    fs::remove_dir_all(f.root.join(".serat")).expect("delete");
+    f.save("top.md").expect("save");
+    f.new_note("notes/new.md").expect("new");
+    drop(keeper);
+}
+
+#[test]
+fn another_identity_without_the_token_is_refused_until_the_first_returns() {
+    let f = Fixture::new();
+    let (keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    let away = another_identity(&f, false);
+    assert_eq!(said(f.save("top.md")), NOT_RECOGNISED);
+    f.back(&away);
+    f.save("top.md").expect("back");
+    drop(keeper);
+}
+
+#[test]
+fn a_deleted_serat_folder_gets_a_new_token_at_the_next_save() {
+    let f = Fixture::new();
+    let (keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    let first = f.tokens(&f.root);
+    fs::remove_dir_all(f.root.join(".serat")).expect("delete");
+    f.save("top.md").expect("the first identity needs no token");
+    idle(&steps);
+    let second = f.tokens(&f.root);
+    assert_eq!(second.len(), 1);
+    assert_ne!(first, second);
+    another_identity(&f, true);
+    f.save("top.md").expect("save");
+    drop(keeper);
+}
+
+/// A vault whose token cannot be written has one proof. Serat cannot tell then, and
+/// a later attempt that finds another folder changes nothing.
+#[test]
+fn a_token_that_cannot_be_written_never_turns_a_yes_into_a_no() {
+    let f = Fixture::new();
+    fs::write(f.root.join(".serat"), "a file").expect("in the way");
+    let (keeper, steps) = keep(&f, |_| {});
+    let mut seen = Vec::new();
+    while !seen.contains(&Step::Waiting) {
+        seen.push(steps.recv_timeout(Duration::from_secs(20)).expect("a step"));
+    }
+    // It stops at the folder. What a create under a file answers differs: Windows says
+    // "path not found", which reads as a folder that moved and not as one that cannot
+    // be written.
+    assert!(!seen.contains(&Step::File), "{seen:?}");
+    another_identity(&f, false);
+    f.save("top.md").expect("cannot tell");
+    idle(&steps);
+    f.save("top.md").expect("still cannot tell");
+    f.new_note("notes/new.md").expect("new");
+    drop(keeper);
+}
+
+/// The drive goes during an attempt: the empty folder must not come to vouch for
+/// itself, nor may its failure there count against the vault.
+#[test]
+fn a_folder_swapped_during_an_attempt_vouches_for_nothing() {
+    for (swap_at, swap_back) in [(Step::File, false), (Step::Look, false), (Step::File, true)] {
+        let f = Fixture::new();
+        let (root, away) = (f.root.clone(), f.dir.path().join("away"));
+        let (moved, at_away) = (root.clone(), away.clone());
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let (keeper, steps) = keep(&f, move |step| {
+            use std::sync::atomic::Ordering::SeqCst;
+            if step == swap_at && !done.swap(true, SeqCst) {
+                fs::rename(&moved, &at_away).expect("move");
+                fs::create_dir_all(moved.join(".serat")).expect("empty");
+            } else if swap_back && step == Step::Look && at_away.exists() {
+                fs::remove_dir_all(&moved).expect("empty");
+                fs::rename(&at_away, &moved).expect("return");
+            }
+        });
+        idle(&steps);
+        if swap_back {
+            // Another empty folder, after the vault returned.
+            fs::rename(&root, &away).expect("move");
+            fs::create_dir(&root).expect("empty");
+        }
+        assert_eq!(said(f.save("new.md")), NOT_RECOGNISED, "{swap_at:?}");
+        assert_eq!(
+            said(f.new_note("new.md")),
+            NOT_RECOGNISED,
+            "{swap_at:?} {swap_back}"
+        );
+        fs::remove_dir_all(&root).expect("empty");
+        fs::rename(&away, &root).expect("return");
+        f.save("top.md").expect("back");
+        idle(&steps);
+        assert!(!f.tokens(&root).is_empty(), "{swap_at:?} {swap_back}");
+        drop(keeper);
+    }
+}
+
+/// The pause holds after every look, not only until it has passed once.
+#[test]
+fn saves_after_the_pause_look_for_the_token_once() {
+    let f = Fixture::new();
+    let pause = Duration::from_secs(2);
+    let (tx, steps) = channel();
+    let keeper = f.vault.keep_folder_token_with(pause, move |step| {
+        let _ = tx.send(step);
+    });
+    idle(&steps);
+    std::thread::sleep(pause + Duration::from_millis(200));
+    for _ in 0..10 {
+        f.save("top.md").expect("save");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let looks = steps.try_iter().filter(|&s| s == Step::Waiting).count();
+    // One; more only if the machine took the whole pause for these saves.
+    assert!((1..=3).contains(&looks), "{looks} looks for ten saves");
+    drop(keeper);
+}
+
+/// Once a token is written there are two proofs again.
+#[test]
+fn a_later_success_ends_the_one_proof() {
+    let f = Fixture::new();
+    fs::write(f.root.join(".serat"), "a file").expect("in the way");
+    let (keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    fs::remove_file(f.root.join(".serat")).expect("out of the way");
+    f.save("top.md").expect("save");
+    idle(&steps);
+    assert_eq!(f.tokens(&f.root).len(), 1);
+    another_identity(&f, false);
+    assert_eq!(said(f.save("top.md")), NOT_RECOGNISED);
+    drop(keeper);
+}
+
+/// A mount point that cannot be written, as one owned by root: what fails there says
+/// nothing about the vault.
+#[test]
+fn a_write_that_fails_in_another_folder_does_not_leave_one_proof() {
+    let f = Fixture::new();
+    let (root, away) = (f.root.clone(), f.dir.path().join("away"));
+    let (keeper, steps) = keep(&f, move |step| {
+        if step == Step::Directory && !away.exists() {
+            fs::rename(&root, &away).expect("move");
+            fs::create_dir(&root).expect("mount point");
+            fs::write(root.join(".serat"), "a file").expect("in the way");
+        }
+    });
+    idle(&steps);
+    assert_eq!(said(f.new_note("new.md")), NOT_RECOGNISED);
+    drop(keeper);
+}
+
+#[test]
+fn closing_removes_the_token() {
+    let f = Fixture::new();
+    let (mut keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    let thread = keeper.thread.take().expect("thread");
+    drop(keeper);
+    thread.join().expect("ends");
+    assert!(f.tokens(&f.root).is_empty());
+}
+
+#[test]
+fn closing_does_not_wait_for_an_attempt_that_hangs_and_it_makes_nothing_more() {
+    let f = Fixture::new();
+    let (release, held) = channel::<()>();
+    let held = Mutex::new(held);
+    let (mut keeper, steps) = keep(&f, move |step| {
+        if step == Step::File {
+            let _ = held.lock().map(|held| held.recv());
+        }
+    });
+    assert_eq!(
+        steps.recv_timeout(Duration::from_secs(20)),
+        Ok(Step::Directory)
+    );
+    f.save("top.md").expect("a save does not wait");
+    let thread = keeper.thread.take().expect("thread");
+    drop(keeper);
+    release.send(()).expect("release");
+    thread.join().expect("ends");
+    assert!(f.tokens(&f.root).is_empty());
+}
+
+#[test]
+fn only_old_empty_token_files_in_a_real_serat_folder_are_removed() {
+    let f = Fixture::new();
+    let serat = f.root.join(".serat");
+    fs::create_dir(&serat).expect("serat");
+    let hex = "0123456789abcdef0123456789abcdef";
+    let old = SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
+    let put = |name: &str, text: &str, at: SystemTime| {
+        fs::write(serat.join(name), text).expect("write");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(serat.join(name))
+            .expect("open");
+        file.set_modified(at).expect("age");
+    };
+    let gone = format!("session-{hex}");
+    let kept = [
+        (format!("session-{}", "1".repeat(32)), "", SystemTime::now()),
+        (format!("session-{}", "2".repeat(32)), "text", old),
+        (format!("session-{}", "3".repeat(31)), "", old),
+        (format!("session-{}", "A".repeat(32)), "", old),
+    ];
+    put(&gone, "", old);
+    for (name, text, at) in &kept {
+        put(name, text, *at);
+    }
+    f.vault.remove_stale_tokens();
+    assert!(!serat.join(&gone).exists());
+    for (name, ..) in &kept {
+        assert!(serat.join(name).exists(), "{name}");
+    }
+
+    #[cfg(unix)]
+    {
+        let outside = f.dir.path().join("outside");
+        fs::rename(&serat, &outside).expect("move");
+        std::os::unix::fs::symlink(&outside, &serat).expect("link");
+        fs::rename(outside.join(&kept[1].0), outside.join(&gone)).expect("rename");
+        fs::write(outside.join(&gone), "").expect("empty");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(outside.join(&gone))
+            .and_then(|file| file.set_modified(old))
+            .expect("age");
+        f.vault.remove_stale_tokens();
+        assert!(outside.join(&gone).exists());
+    }
+}

@@ -1097,7 +1097,8 @@ The tests' `FaultInjector` answers `Corrupt` for every fault today. It gets a co
 
 **6. What the user is told: search is behind, not off.** The state stays `Ready`, because search, backlinks and queries still answer from what was stored. `Unavailable` would switch them off, and would need a press where the cause usually ends by itself. A new optional field `IndexStatus::behind` (`contracts/ipc.rs`), only while the state is `Ready`:
 
-- **When:** the writer has held a batch, a re-coercion or an extraction write has failed with *Locked* or *Store*, or `failing` (rule 4) has stood, for **10 s** without a success of the same kind. Any committed batch also ends the extraction's. It goes as soon as that ends.
+- **When:** the writer has held a batch, a re-coercion or an extraction write has failed with *Locked* or *Store*, or `failing` (rule 4) has stood, for **10 s** without a success of the same kind. Any committed batch also ends the extraction's.
+- **When it ends.** Once said, it stays, with its last cause, until no trouble stands and nothing is owed. Owed are: a comparison of the vault that is due, saves refused while a batch was held, damage that waits for its rebuild, paths put aside and not yet taken in, and the open's catch-up while it runs. After a held batch it therefore ends when the comparison has finished and is committed, not when the batch is stored: until then what was refused or put aside meanwhile is still missing. What is owed never starts `behind`; it only keeps it. *Built with the app part (6d4ff54).*
 - **Who tells.** serat-index says what is wrong, in a value that any thread can read without SQLite, and serat-app reads it on the vault thread's tick (50 ms) and sends the status again when `behind` changes. No callback, and no event of its own:
 
   ```rust
@@ -2681,6 +2682,128 @@ Serves FR-EDT-02, FR-NAV-01, NFR-REL-01, NFR-CMP-01. The editor's Markdown parse
 - **Lists and quotes are not counted.** From about 3,000 levels of nesting (measured in Chromium), CodeMirror's colouring stops until the note is loaded again. The text is safe, and the index reads such a note too. Accepted as a known limit.
 - *Not measured:* how deep the parsers of WebView2, WKWebView and WebKitGTK can go. If one of them overflows below 1,000 levels, the limit goes down. The read-only preview has a reader of its own, to which these limits do not apply.
 
+##### Pictures written `![alt](address)` (ruled 2026-12-31, task #459; not built)
+
+Serves FR-EDT-02, FR-EDT-10, NFR-SEC-01, NFR-SEC-06, NFR-CMP-01, US-02; ADR-0017, ADR-0018, C-01, C-02.
+
+**There is a route that needs no new `INDEX_VERSION`, and it is the final one, built earlier.** Task #437 needs version 21 because it *stores* what a Markdown link leads to, for backlinks and queries. Drawing a picture stores nothing. It only asks which file an address names, now, and the index of version 20 already has every file's path and name. So the part of #437 that answers this question is taken out of version 21 and built first: one function in serat-core, and one new field of `resolve_links`. No column, no parser change, no rebuild, no new command, no package. It waits for nothing from the owner.
+
+**Not taken:**
+
+- *The front end works out the path and sends it as an ordinary target.* `resolve_links` reads a target as the inside of a wikilink: it cuts at `#` and `^` (`C%231.png`), trims spaces, and looks by file name when there is no `/`. Tried on random small vaults: in 1,358 of 24,000 cases near and plain, sent as two targets, gave another file than the rule. It would also be a second reading of addresses, beside #437's.
+- *`asset_info` with the path.* It looks on the disk for one exact path. It cannot find a bare name, and it reads capitals as the disk does, not as links do. A picture could then change when #437 comes.
+
+**How an address becomes a path.** The Markdown reader first removes what is Markdown (`<…>`, a title, backslashes, entities). Then, in this order:
+
+1. **Outside or not.** An address that starts with `//`, or with a scheme (a letter, then letters, digits, `+`, `-`, `.`, then `:`), is outside: `https:`, `data:`, `file:`, `C:`, and also `serat-asset:`. Decided before decoding.
+2. **What follows the first `#`** is cut off. `%23` does not cut.
+3. **`%XX` is decoded,** once, character by character. What is not valid UTF-8, or not two hex digits, stays as written (`100%.png`).
+4. **Where it is looked for:**
+
+| It is | Looked for |
+|---|---|
+| starts with `./` or `../` | that path from the note's folder, nothing else |
+| starts with `/` | that path from the top of the vault, nothing else |
+| anything else, a bare name too | first from the note's folder, then as a wikilink is: from the top of the vault, then, if it has no `/`, by file name, shortest path first |
+| goes above the top of the vault on the way | nowhere, for that place |
+| empty, ends in `/`, `/.` or `/..`, or has `//` in it | no picture |
+
+Capitals do not count (`fold_case`), and each path is tried with `.md` added too, as for every link. Spaces at the ends belong to the name; a `?` and a `\` are ordinary characters. **It is a picture if the file that was found has an image extension** (`isImageTarget` on the found path, never on the address).
+
+**This is #437's rule, word for word where it concerns files.** The order of places matters only when more than one of them has the file. Which one Obsidian takes then is still to be tried by the owner; that check need not come first. Nothing is stored, so if the order is turned round later, only such double pictures change, and nothing has to be rebuilt.
+
+**Nothing outside the vault, nothing from the network** (NFR-SEC-01, NFR-SEC-06, T-09):
+
+- The address itself never becomes a URL, a path on the disk or an attribute of the page. It is only compared with the paths the index or the tree has. `../../etc/x.png` and `..%2F..%2Fx.png` name nothing.
+- The only `src` is `assetUrl(path)` with the path that came back. The scheme handler checks containment again, as for `![[…]]` (ADR-0017).
+- An outside address is not even sent to `resolve_links`: the front end knows it by rule 1 alone, and a `data:` address can be megabytes.
+- The CSP and the sanitiser stay as they are, behind this. `![a](serat-asset://localhost/x.png)`, which the split preview draws today, gets the second mark below.
+
+**What is shown.** The words, the look and what a screen reader hears are in `ui/screens/editor.md`, *Pictures*, which leads for them.
+
+| Case | Shown |
+|---|---|
+| The path is an image of the vault | the picture, by the same `mountEmbed` as `![[picture.png]]`. Its `alt` is the alt text, or with none the name of the file that was found |
+| It is stored online only | the marker `![[…]]` has, with *Download*. Drawing it downloads nothing (ADR-0018, FR-VLT-12) |
+| Outside, on the web: the address starts with `//`, `http:` or `https:`, capitals or not | `[web image, never downloaded: …]` |
+| Outside, any other scheme: `data:`, `file:`, `serat-asset:`, a drive letter | `[image not shown, not a file of this vault: …]` |
+| Not outside, but no such file, a way out of the vault, an empty address, a file that is no image, or a picture that fails to load | `[image not loaded: …]` |
+| Not outside, and not answered yet | the alt text, without a mark |
+| Before the index is `Ready` | as for `![[picture.png]]`: the tree knows no attachments, so `[image not loaded: …]`; the picture comes when the index is ready |
+| The selection touches one of its lines (live preview) | the source |
+| In a table or callout of the live preview | as written (FR-EDT-02, the owner's open question) |
+
+`…` is the alt text, or the address as written if there is none, cut after 120 characters and escaped as untrusted text (`escapeUntrusted`). With neither (`![]()`) it is `[image not loaded]`.
+
+**The three marks need nothing but the address and the answer.** The first two are read from the address, before anything is asked, and are final. Only the third depends on `resolve_links`: `path` is null or no image, or the `<img>` fails. The command does not have to say why, so the contract gets no reason field. The test is one small function without imports, tried on 20 addresses:
+
+```ts
+const pictureAddress = (a: string): "web" | "other" | "vault" =>
+  /^(?:\/\/|https?:)/i.test(a) ? "web" : /^[a-z][a-z0-9+.-]*:/i.test(a) ? "other" : "vault";
+```
+
+`logo@2x.png` and `www.x.png` are `vault`. "Outside" in serat-core means the first two together; the shared list holds both sides to it.
+
+`![a](my pic.png)`, with a bare space, is no image in CommonMark and stays text. A number in the alt text (`![a|300](x.png)`) is not read as a width.
+
+**Not in this step:** such a picture gives no backlink until version 21 stores its row. In the live preview the reference form (`![alt][r]`) waits for #437's editor half; the split preview draws it now, since markdown-it puts the address in. A change of the note's folder needs nothing: the address is read afresh.
+
+*Brief 1, one Rust PR: rust-core-dev for serat-core and serat-index, tauri-app-dev for serat-app and the contract.*
+
+- **serat-core:** a pure function, the note's path and the address in; out come outside, nothing, or two paths, `near` (from the note's folder, or the only place allowed) and `plain` (as a wikilink), and the decoded part after `#`. No I/O. This is the function of #437.
+- **serat-index:** a second statement beside R6, for pairs: `COALESCE(` the choice by path for `near`, today's choice for `plain` `)`. `near` is looked for by path only, never by name. `PathResolver` gets the same. R6 for wikilinks keeps its text. The query plan is checked like R6's: only searches of `ix_notes_path_fold` and `ix_notes_file_name`.
+- **Contract:** `ResolveLinksArgs` gets `addresses: Vec<String>`, empty if absent and optional in TypeScript. The answers come after those for `targets`, in order; `target` is the address as sent; the limit of 1,000 is for both together. For an address `subpath_found` is `None` until #437 checks headings there. An outside address has `path: None`.
+- `p1-read-paths` gets a line for a batch of addresses (NFR-PRF-08). In a trial outside Serat (22,000 files, SQLite in memory) 50 pairs took 0.15 ms median and 1,000 took 2.9 ms.
+
+*Brief 2, one app PR: vue-frontend-dev, after Brief 1 and #452, whose `fillEmbed` it extends.*
+
+- **`LinkResolver`** gets a second list for addresses, sent in the same call as the targets. Its key is the address as it is, not trimmed and not folded, apart from the wikilinks' keys: `[[b.png]]` and `(b.png)` can differ. Answers are told apart by their place in the list, not by `target`. The editor's state gets a field of its own for them, and an answer rebuilds the widgets as `setResolutions` does.
+- **Do not use `readAddress` to tell what is outside.** It takes `logo@2x.png` for a mail address and `www.x.png` for a web one. `pictureAddress` above is the only test; what is not `vault` gets its mark at once and is never sent.
+- **Live preview:** `blockWidgets.ts` takes the `Image` node of the Lezer tree beside `SeratEmbed`. The address is its `URL` child, without `<>`, through `destination`, which also has to read `&#…;`, `&lt;`, `&gt;` and `&quot;`. Other named entities may stay unread there. No `URL` child but a `(` after the text is an empty address: `[image not loaded: …]`. Neither is a reference or plain text: left alone. The scan in `links.ts` collects the addresses after the pause, never on a keystroke (NFR-PRF-02). Nothing new is loaded at the start: markdown-it stays out of `boot.js`.
+- **Split preview:** no `<img>` comes from markdown-it, only a marker with the nonce that holds the address and the alt text, as `serat_embed` does; `Preview.vue` fills it like an embed. A rule of its own before `image` reads the inline form with markdown-it's `parseLinkLabel`, `parseLinkDestination` and `parseLinkTitle`. Two reasons:
+  - The `image` rule gives an encoded address (`é.png` becomes `%C3%A9.png`), so a mark would show something else than the live preview. The helper gives it as written.
+  - It takes `![a](file:///x.png)`, `javascript:` and most `data:` for plain text, so they would get no mark. `validateLink` is not loosened for that.
+
+  The reference form stays with the `image` rule; only its output changes to the marker.
+- **`mountEmbed`** has one `label` for the `alt` and for the mark. It gets the two apart, because without an alt text the `alt` is the file's name and the mark shows the address. For `![[…]]` both stay as today.
+- **The command *Download online-only file*** takes the new form too, and so does cancelling. `onlineEmbedAtCaret` looks for wikilinks only; it also takes the innermost `Image` at the caret, and finds its path in the field for addresses. It works only for a file already known to be online only, and a picture is found out when its `<img>` fails. On the caret's line none is drawn, so in a note that opens there the command would find nothing. `embedProbePlugin` therefore also asks about pictures on a line whose source shows, in both spellings: once per path, after the pause, without `hydrate`.
+- **Asked again.** When `index.changed` comes, and when the index becomes `Ready` (#436 drops the answers then), both views ask again, for `![[…]]` too. The split preview does not do that today, so a picture that is added later would stay "not loaded" until the next key.
+- C-01, C-04: nothing is written, and no undo step is made.
+
+*Tests.* One list, `markdown-images.json`, beside the link corpus in `bench/compat/corpus`, read by a Rust test against the index and the tree and by an app test through both views. The note is `p/q/n.md`:
+
+| Address | With these files | Picture |
+|---|---|---|
+| `my%20pic.png`, `<my pic.png>` | `p/q/my pic.png` | it |
+| `pic.png`, `PIC.PNG` | `pic.png`, `p/q/pic.png` | `p/q/pic.png` |
+| `pic.png` | `pic.png`, `x/pic.png` | `pic.png` |
+| `pic.png` | `a/b/pic.png`, `z/pic.png` | `z/pic.png` |
+| `./pic.png` | `pic.png` | none |
+| `../img/pic.png` | `p/img/pic.png` | it |
+| `/img/pic.png` | `img/pic.png`, `p/q/img/pic.png` | `img/pic.png` |
+| `img/pic.png` | `img/pic.png`, `p/q/img/pic.png` | `p/q/img/pic.png` |
+| `../../../pic.png`, `..%2F..%2F..%2Fpic.png` | `pic.png` | none |
+| `C%231.png`; `a%5Eb.png`; `100%.png`; `%C3%A9.png`; `logo@2x.png` | `C#1.png`; `a^b.png`; `100%.png`; `é.png`; `logo@2x.png` | each its own |
+| `a%2520b.png` | `a b.png`, `a%20b.png` | `a%20b.png` |
+| `pic.png#x`; `pic.png "title"` | `pic.png` | it |
+| `pic.png?x=1`, `..\..\pic.png`, an empty address | `pic.png` | none |
+| `doc.pdf`; `n2` | `doc.pdf`; `n2.md` | none: no image |
+| `https://x.org/pic.png`, `//x.org/pic.png`, `data:image/png;base64,AA`, `data:image/svg+xml,x`, `file:///pic.png`, `C:/pic.png`, `serat-asset://localhost/pic.png` | `pic.png` | none, and not asked for: the first two `web`, the others `other` |
+
+- For every "none": the right one of the three marks is there, the same words in both views, there is no `<img>`, and the browser made no request. In a browser test, not in jsdom.
+- For `./pic.png` in a note at the top of the vault with only `x/pic.png`: none. This is the case the name lookup would get wrong.
+- `![](pic.png)`: the `alt` is `pic.png`; if the file is missing, the mark shows the address.
+- An online-only picture: its marker, no download. With the caret in `![a](cloud.png)`, also in a note that opened there, *Download online-only file* fetches it. A picture that appears while the note is open is drawn in both views without a key press. A note with a remote picture sends nothing to the network when it is opened, typed in or shown in the split preview.
+
+**What #437 must keep, so that no picture changes when version 21 comes:**
+
+1. The same function in serat-core, with the same order of places. If the owner's check in Obsidian turns the order round, it is turned in that one function, for links and pictures together.
+2. The pair statement and `PathResolver`'s pair. The pass that fills `dst_near` must choose the same file; a test compares the two over the shared lists.
+3. Pictures go on asking `resolve_links`, and are never drawn from a stored row of `links` (C-02).
+4. The three marks and what counts as outside. #437's own list and this one are both run.
+
+*When the branches meet:* the address rules then stand twice, here and in *Ruling (task #437)*. That ruling keeps the full table, for headings too, and this section points to it. From *Brief for version 21* go the address function, R6 and `PathResolver`, which exist by then; from #437's front-end brief goes the point *Images*.
+
 ##### The preview renderer, and what it may not do (T-09)
 
 Split preview and embeds share one renderer: `markdown-it` with GFM, footnote and wikilink plugins, plus the resolver above. That makes three Markdown parsers — comrak for the index, Lezer for the editor, markdown-it for preview. They are kept rather than unified because each one is the standard tool for its job. Their divergence is checked by task #12's corpus rather than assumed away.
@@ -2931,6 +3054,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Save-path threading: read and parse on the command thread, the slot lock dropped before the parse, a save's `index.changed` after its commit (task #173) | §3.1.1 *Where the parse runs*, ADR-0020 | NFR-PRF-03, FR-VLT-04, US-01 |
 | Sections the editor leaves plain while the index reads their links and tags (task #398, built) | §9.3 *Text the editor leaves plain, and the index still reads* | FR-EDT-02, FR-NAV-01, NFR-REL-01, NFR-CMP-01 |
 | Links read alike by the index and the editor (#415: the index half built in `INDEX_VERSION` 20, the editor half not, with #414); when a `#` opens a tag, and the space before a link's `#` (#402, built in version 20) | §9.3 | FR-NAV-01, FR-NAV-03, FR-NAV-04, FR-EDT-02, FR-EDT-03, FR-EDT-04, FR-STR-06, NFR-CMP-01 |
+| Pictures written `![alt](address)`: how the address becomes a path of the vault, and what is shown when it does not (task #459, not built, no new `INDEX_VERSION`) | §9.3 *Pictures written `![alt](address)`*, ADR-0017, ADR-0018 | FR-EDT-02, FR-EDT-10, NFR-SEC-01, NFR-SEC-06, NFR-CMP-01 |
 | A change the index cannot store: four kinds of error, one bad operation set aside, no walks while a batch is held, and `IndexStatus::behind` (ruled, #423, not built but for the flag around a rebuild) | §3.1.2 *A change the index cannot store*, ADR-0001, ADR-0011, ADR-0015, `contracts/ipc.rs` | FR-VLT-04, FR-BIN-07, NFR-REL-01, NFR-MNT-01, FR-NAV-02 |
 | Echo suppression, keyed by (path, hash), and only while the row has that hash (the second half ruled, #406, built) | §3.2                       | FR-VLT-06, FR-VLT-04, NFR-REL-01                                              |
 | Diff-based reconciliation               | §3.3                       | FR-VLT-05                                                                     |

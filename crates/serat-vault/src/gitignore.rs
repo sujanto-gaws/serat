@@ -20,7 +20,7 @@ use std::path::Path;
 
 use serat_core::VaultError;
 
-use crate::{Hydrate, Vault, atomic};
+use crate::{Hydrate, Vault, atomic, folder};
 
 /// The line the offer adds.
 const ENTRY: &str = "/.serat/";
@@ -161,16 +161,9 @@ impl Vault {
             path: label.to_owned(),
             message,
         };
-        match fs::symlink_metadata(&dir) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(failed(".serat is a symbolic link".to_owned()));
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&dir).map_err(|e| failed(e.to_string()))?;
-            }
-            Err(e) => return Err(failed(e.to_string())),
-        }
+        // Before `.serat/` is made (task #399).
+        self.check_folder(label)?;
+        folder::serat_dir(&dir).map_err(|e| failed(e.to_string()))?;
         self.replace_guarded(&dir.join(file), label, update, |_| {})
             .map(|_| ())
     }
@@ -198,6 +191,9 @@ impl Vault {
         let _held = lock.hold();
 
         for attempt in 0..2 {
+            // Task #399: before the read, since in an empty folder a missing file looks
+            // the same twice, and again before the rename.
+            self.check_folder(label)?;
             let existing = self.read_current(target, label)?;
             let Some(bytes) = build(existing.as_deref()) else {
                 return Ok(Outcome::Nothing);
@@ -211,6 +207,7 @@ impl Vault {
             before_check(attempt);
 
             if matches!(self.read_current(target, label), Ok(ref now) if *now == existing) {
+                self.check_before_rename(label, &temp)?;
                 atomic::commit(&temp, target).map_err(|e| failed(e.to_string()))?;
                 return Ok(if existing.is_none() {
                     Outcome::Created

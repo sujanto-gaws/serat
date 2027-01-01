@@ -266,7 +266,10 @@ fn once(reader: &Reader, sizes: &TableSizes, text: &str) -> Result<Ran, IndexErr
             this_note: None,
             row_cap: ROW_CAP,
         };
-        let failed = |message: String| IndexError::Sqlite { message };
+        let failed = |message: String| IndexError::Sqlite {
+            message,
+            code: None,
+        };
         let compiled = compile(text, &context).map_err(|e| failed(format!("{text}: {e:?}")))?;
         match snapshot.run(&compiled.statement(), sizes)? {
             QueryOutcome::Rows { rows, work } => Ok(Ran {
@@ -342,6 +345,7 @@ fn price_cost(
         };
         let compiled = compile(text, &context).map_err(|e| IndexError::Sqlite {
             message: format!("{text}: {e:?}"),
+            code: None,
         })?;
         let statement = compiled.statement();
         let mut work = snapshot.price(&statement, sizes)?;
