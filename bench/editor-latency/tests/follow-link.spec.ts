@@ -483,6 +483,84 @@ test.describe("large tables", () => {
     await settles(page, "belowx", shown);
   });
 
+  /** Puts `note` in the editor, and waits for the table's held columns. */
+  async function put(page: Page, note: string) {
+    await page.evaluate((note) => {
+      const view = (document.querySelector(".cm-editor-host")!.shadowRoot!.querySelector(".cm-content") as any).cmTile.root.view;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: note }, selection: { anchor: 0 }, scrollIntoView: true });
+    }, note);
+    await expect(page.locator("table.serat-table-widget colgroup col").first()).toBeAttached();
+  }
+
+  test("a link to a heading right below the table arrives there, with the table's last rows above it", async ({ page }) => {
+    const near = ["above", "", "| a | b | c |", "|---|---|---|", ...rows(500), "", "## Near", "", "text", "", ...Array.from({ length: 40 }, (_, i) => `after ${i}\n`)].join("\n");
+    await page.evaluate((notes) => sessionStorage.setItem("notes", JSON.stringify(notes)), { "Home.md": "first\n\ngo [[Near#Near]] and [[Home]] now", "Near.md": near });
+    await page.reload();
+    await page.locator(".cm-line .serat-link-resolved", { hasText: "Near" }).click();
+    await settles(page, "## Near", (p) => p.line && p.rows.includes(501) && p.spacers === 0);
+  });
+
+  test("a row with more cells than the header stays inside the table's border", async ({ page }) => {
+    const ragged = rows(200);
+    ragged[3] = "| r3 | short | [[Target]] | one cell too many |";
+    await put(page, ["above", "", "| a | b | c |", "|---|---|---|", ...ragged].join("\n"));
+    const table = page.locator("table.serat-table-widget");
+    const extra = table.locator("td", { hasText: "one cell too many" });
+    await expect(extra).toBeVisible();
+    const [cell, whole] = [(await extra.boundingBox())!, (await table.boundingBox())!];
+    expect(cell.width).toBeGreaterThan(20);
+    expect(cell.x + cell.width).toBeLessThanOrEqual(whole.x + whole.width + 0.5);
+  });
+
+  test("a face that arrives after the columns were taken has them taken again", async ({ page }) => {
+    // The cells ask for a family that is not there yet, so the columns are taken in the fallback.
+    await page.evaluate(() => {
+      // A constructed sheet: the app's CSP refuses a `<style>` element.
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(".serat-table-widget :is(th, td) { font-family: Late, monospace !important; }");
+      const root = document.querySelector(".cm-editor-host")!.shadowRoot!;
+      root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+    });
+    await put(page, ["above", "", "| a | b | c |", "|---|---|---|", ...rows(200)].join("\n"));
+    const columns = () =>
+      page.evaluate(() => {
+        const cells = document.querySelector(".cm-editor-host")!.shadowRoot!.querySelectorAll("table.serat-table-widget thead th");
+        return [...cells].map((th) => Math.round(th.getBoundingClientRect().width)).join(" ");
+      });
+    const before = await columns();
+    // A face of the bundle under that name: the editor's width stays, and only `loadingdone` tells of it.
+    const face = fs.readdirSync(path.join(DIST, "assets")).find((name) => /^bricolage-grotesque.*woff2$/.test(name))!;
+    await page.evaluate(async (url) => {
+      const late = new FontFace("Late", `url(${url})`);
+      document.fonts.add(late);
+      await late.load();
+    }, `/assets/${face}`);
+    await expect.poll(columns).not.toBe(before);
+  });
+
+  test("the row with the focus keeps it when the window's width changes", async ({ page }) => {
+    const table = await show(page, 500);
+    await scroll(page, 9000);
+    const row = await page.evaluate(() => {
+      const root = document.querySelector(".cm-editor-host")!.shadowRoot!;
+      const edge = root.querySelector(".cm-scroller")!.getBoundingClientRect();
+      const shown = [...root.querySelectorAll("table.serat-table-widget tbody tr[aria-rowindex]")].find(
+        (tr) => tr.querySelector("a") && tr.getBoundingClientRect().top > edge.top + 100,
+      )!;
+      return shown.getAttribute("aria-rowindex")!;
+    });
+    const link = table.locator(`tr[aria-rowindex="${row}"] a`);
+    await link.focus();
+    // Out of view: only its being focused keeps the row drawn while the widths are taken again.
+    await scroll(page, 5000);
+    await expect(link).toBeFocused();
+    const width = (await table.boundingBox())!.width;
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await expect.poll(async () => (await table.boundingBox())!.width).toBeLessThan(width - 100);
+    await page.waitForTimeout(300);
+    await expect(link).toBeFocused();
+  });
+
   test("the row with the focus stays drawn, and Tab goes on through the table", async ({ page }) => {
     const table = await show(page, 500);
     await table.locator('tr[aria-rowindex="4"] a').focus();
