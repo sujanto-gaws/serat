@@ -30,7 +30,33 @@ const CODE = new Set(["InlineCode", "FencedCode", "CodeBlock", "HTMLBlock", "HTM
 const LINKS = new Set(["Autolink", "URL", "SeratWikiLink", "SeratEmbed"]);
 
 type Span = [number, number];
-const inside = (spans: Span[], at: number): boolean => spans.some(([from, to]) => at >= from && at < to);
+
+/** What the scan has done, for the tests that hold it to less than the square of a line: places looked at in the
+ * excluded spans, and lines read for a footnote's definition. */
+export const scanSteps = { spans: 0, lines: 0 };
+
+/** Spans in order and apart, so that a place is found by halving. */
+function apart(spans: Span[]): Span[] {
+  const out: Span[] = [];
+  for (const [from, to] of spans.sort((a, b) => a[0] - b[0])) {
+    const last = out[out.length - 1];
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else out.push([from, to]);
+  }
+  return out;
+}
+
+function inside(spans: Span[], at: number): boolean {
+  let low = 0;
+  let high = spans.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    scanSteps.spans += 1;
+    if (spans[mid]![1] <= at) low = mid + 1;
+    else high = mid;
+  }
+  return low < spans.length && spans[low]![0] <= at;
+}
 
 /** The last line of the properties block, or 0: exactly `---` to exactly `---`, as the index reads it. */
 export function propertiesEndLine(doc: Text): number {
@@ -50,7 +76,7 @@ export function noteType(doc: Text): string | null {
     const raw = (found[1] ?? "").trim();
     const quoted = /^(?:"([^"]*)"|'([^']*)')(?:[ \t]+#.*)?$/.exec(raw);
     const value = quoted ? (quoted[1] ?? quoted[2]!) : raw.startsWith("#") ? "" : raw.replace(/[ \t]#.*$/, "").trimEnd();
-    type = value === "" || (!quoted && /^[[{|>&*]/.test(value)) ? null : value;
+    type = value === "" || (!quoted && /^[{[|>&*]/.test(value)) ? null : value;
   }
   return type;
 }
@@ -63,19 +89,22 @@ const FOOTNOTE_LINES = 100;
 
 /**
  * Where in a top-level paragraph a footnote's definition holds from: at a line of it that is one, or at its start
- * where a definition just above runs on into it with no blank line. Null where none does.
+ * where a definition just above runs on into it with no blank line. Null where none does. Only the lines from
+ * `FOOTNOTE_LINES` above what is asked for, `[from, to]`, are read.
  */
-function footnoteFrom(state: EditorState, block: SyntaxNode): number | null {
+function footnoteFrom(state: EditorState, block: SyntaxNode, from: number, to: number): number | null {
   const { doc } = state;
-  const first = doc.lineAt(block.from).number;
+  const first = doc.lineAt(Math.max(block.from, from)).number;
+  const start = Math.max(1, first - FOOTNOTE_LINES);
   let top = block;
   while (top.prevSibling && (top.prevSibling.name === "Paragraph" || top.prevSibling.name === "LinkReference")) {
     const above = doc.lineAt(top.prevSibling.to).number;
-    if (doc.lineAt(top.from).number - above > 1 || first - above > FOOTNOTE_LINES) break;
+    if (doc.lineAt(top.from).number - above > 1 || above < start) break;
     top = top.prevSibling;
   }
   const pattern = block.parent?.name === "Document" ? FOOTNOTE : FOOTNOTE_AT_START;
-  for (let n = doc.lineAt(top.from).number, end = doc.lineAt(block.to).number; n <= end; n += 1) {
+  for (let n = Math.max(start, doc.lineAt(top.from).number), end = doc.lineAt(Math.min(block.to, to)).number; n <= end; n += 1) {
+    scanSteps.lines += 1;
     if (pattern.test(doc.line(n).text)) return Math.max(block.from, doc.line(n).from);
   }
   return null;
@@ -96,12 +125,12 @@ function excluded(state: EditorState, from: number, to: number): { code: Span[];
       else if ((node.name === "Link" || node.name === "Image") && isLink(node.node, slice, (label) => !!defined?.has(label))) links.push([node.from, node.to]);
       // A footnote's definition is not indexed, whatever the parser makes of it.
       else if (node.name === "Paragraph" || node.name === "LinkReference") {
-        const at = footnoteFrom(state, node.node);
+        const at = footnoteFrom(state, node.node, from, to);
         if (at !== null) code.push([at, node.to]);
       }
     },
   });
-  return { code, links };
+  return { code: apart(code), links: apart(links) };
 }
 
 /** An item the index takes as a task: any one character in the brackets (`relaxed_tasklist_matching`). */
@@ -204,6 +233,7 @@ export function fieldsIn(state: EditorState, ranges: ReadonlyArray<{ from: numbe
       if (line.length > MAX_LINE || !line.text.includes("::")) continue;
       tree ??= excluded(state, range.from, range.to);
       const { code, links } = tree;
+      let task: boolean | null = null; // the items of a line are one: found once
       for (const field of lineFields(line.text, (at) => inside(code, line.from + at), (at) => inside(links, line.from + at))) {
         out.push({
           key: field.key,
@@ -212,7 +242,7 @@ export function fieldsIn(state: EditorState, ranges: ReadonlyArray<{ from: numbe
           valueFrom: line.from + field.value[0],
           valueTo: line.from + field.value[1],
           brackets: field.close === null ? null : [line.from + field.start, line.from + field.close],
-          onTask: onTask(state, line.from + field.keyAt),
+          onTask: (task ??= onTask(state, line.from + field.keyAt)),
         });
       }
     }
@@ -225,6 +255,25 @@ export function noFieldAt(state: EditorState, at: number): boolean {
   const line = state.doc.lineAt(at);
   if (line.number <= propertiesEndLine(state.doc)) return true;
   const { code, links } = excluded(state, line.from, line.to);
-  // A code span or link that the caret ends is not one it is in; an unclosed fence runs to the end.
-  return inside(code, at) || inside(links, at) || (at > line.from && inside(code, at - 1) && inside(code, at));
+  // A code span or link that the caret ends is not one it is in; a block that reaches here holds its own end.
+  return inside(code, at) || inside(links, at) || endsAnOpenBlock(state, line, at);
+}
+
+const BLOCKS = new Set(["FencedCode", "CodeBlock", "HTMLBlock", "CommentBlock", "ProcessingInstructionBlock"]);
+
+/** Whether `at` is the end of a block that what is typed there would go on: an unclosed fence or comment. A block
+ * of raw HTML other than `pre`, `script`, `style` and `textarea` also goes on to a blank line that follows it. */
+function endsAnOpenBlock(state: EditorState, line: { from: number; text: string }, at: number): boolean {
+  const ancestor = (pos: number, wanted: (node: SyntaxNode) => boolean): boolean => {
+    for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1); node; node = node.parent) {
+      if (wanted(node)) return true;
+    }
+    return false;
+  };
+  if (ancestor(at, (node) => BLOCKS.has(node.name) && at <= node.to)) return true;
+  if (line.from === 0 || line.text.trim() !== "") return false;
+  return ancestor(
+    line.from - 1,
+    (node) => node.name === "HTMLBlock" && node.to === line.from - 1 && !/^\s*<(?:pre|script|style|textarea)\b/i.test(state.sliceDoc(node.from, Math.min(node.to, node.from + 20))),
+  );
 }

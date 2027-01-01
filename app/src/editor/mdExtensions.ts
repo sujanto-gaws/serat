@@ -5,11 +5,11 @@
 // is the rest.
 //
 // Each construct is one flat node — `SeratWikiLink`, `SeratEmbed`,
-// `SeratHighlight`, `SeratBlockRef`, `SeratField`, `SeratFootnoteRef` —
+// `SeratHighlight`, `SeratBlockRef`, `SeratFootnoteRef` —
 // spanning its markers and content together, rather than a tree of marker
 // + content child nodes. `reveal.ts`'s decorator derives which characters
 // within a node's span are "marker" characters from the construct's own
-// fixed shape (`[[`/`]]`, `==`/`==`, a leading `^`, a leading `key::`) at
+// fixed shape (`[[`/`]]`, `==`/`==`, a leading `^`) at
 // decoration time, which keeps this grammar small: one node type is enough
 // information for the reveal rule to hide exactly the marker runs, and
 // nesting more structure than the reveal rule needs would only be overhead
@@ -160,16 +160,25 @@ const blockRef: InlineParser = {
 };
 
 /**
- * The brackets of a bracketed field `[key:: value]` (#366; ADR-0021 Amendment 1 §2): they are the field's, so that
- * `[due:: 2026-01-09]` is no link, and what stands between them is read as text is. `[a:: b](url)` is a link still.
+ * The brackets of a bracketed field `[key:: value]` inside a link's brackets (#366; ADR-0021 Amendment 1 §2):
+ * `[a [k:: v] b](url)` is one link, where the inner brackets would otherwise take the outer one's place.
  * The closers of a section are found in one pass.
  */
-const fieldClosers = new WeakMap<InlineContext, { openers: Map<number, number>; closers: Set<number> }>();
+interface FieldBrackets {
+  /** Each `[` of the section and its `]`. */
+  openers: Map<number, number>;
+  /** The `[` that stand inside a link's brackets. */
+  inLink: Set<number>;
+  /** The `]` of the fields taken. */
+  closers: Set<number>;
+}
 
-function bracketsOf(cx: InlineContext): { openers: Map<number, number>; closers: Set<number> } {
+const fieldClosers = new WeakMap<InlineContext, FieldBrackets>();
+
+function bracketsOf(cx: InlineContext): FieldBrackets {
   let found = fieldClosers.get(cx);
   if (!found) {
-    found = { openers: new Map(), closers: new Set() };
+    found = { openers: new Map(), inLink: new Set(), closers: new Set() };
     const open: number[] = [];
     const text = cx.text;
     for (let at = 0; at < text.length; at += 1) {
@@ -178,6 +187,11 @@ function bracketsOf(cx: InlineContext): { openers: Map<number, number>; closers:
       else if (c === "\n") open.length = 0;
       else if (c === "[") open.push(at);
       else if (c === "]" && open.length) found.openers.set(open.pop()!, at);
+    }
+    let linked = -1; // the furthest `]` of a link opened so far
+    for (const [from, to] of [...found.openers].sort((a, b) => a[0] - b[0])) {
+      if (from < linked) found.inLink.add(from);
+      if (text[to + 1] === "(") linked = Math.max(linked, to);
     }
     fieldClosers.set(cx, found);
   }
@@ -194,9 +208,11 @@ const fieldBracket: InlineParser = {
     if (next !== CH_LBRACKET) return -1;
     const at = pos - cx.offset;
     if (!FIELD_OPEN.test(cx.text.slice(at, at + 200))) return -1;
-    const close = bracketsOf(cx).openers.get(at);
-    if (close === undefined || cx.text[close + 1] === "(") return -1;
-    bracketsOf(cx).closers.add(cx.offset + close);
+    const { openers, inLink, closers } = bracketsOf(cx);
+    const close = openers.get(at);
+    // Anywhere else the parser's own `Link` stands, and is one only if the note defines its label (`isLink`).
+    if (close === undefined || !inLink.has(at) || cx.text[close + 1] === "(") return -1;
+    closers.add(cx.offset + close);
     return cx.addElement(cx.elt("SeratFieldBracket", pos, pos + 1));
   },
 };

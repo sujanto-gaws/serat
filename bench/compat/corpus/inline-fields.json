@@ -583,6 +583,37 @@
    ]
   },
   {
+   "name": "a reference link whose text starts like a field",
+   "text": "[std::vector][1]\n\n[1]: https://a.example",
+   "fields": []
+  },
+  {
+   "name": "a shortcut reference link whose text starts like a field",
+   "text": "see [std::vector]\n\n[std::vector]: https://a.example",
+   "fields": []
+  },
+  {
+   "name": "two bracketed fields side by side",
+   "text": "[x:: 1][y:: 2]",
+   "fields": [
+    [
+     "x",
+     "1",
+     false
+    ],
+    [
+     "y",
+     "2",
+     false
+    ]
+   ]
+  },
+  {
+   "name": "a bracketed field in a link's text",
+   "text": "[a [k:: v] b](u.md)",
+   "fields": []
+  },
+  {
    "name": "table cell bracketed",
    "text": "| a | b |\n|---|---|\n| [due:: x] | (o:: y) |",
    "fields": [

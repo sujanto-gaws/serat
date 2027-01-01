@@ -8,6 +8,7 @@ import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate
 
 import { fieldHost, typesChanged } from "@/fields/registry";
 import { fieldsIn, noteType } from "@/fields/scan";
+import { escapeUntrusted } from "@/refused/refusedText";
 
 const bracket = Decoration.mark({ class: "serat-marker serat-field-bracket" });
 const plainKey = Decoration.mark({ class: "serat-field-key" });
@@ -25,7 +26,7 @@ function marks(view: EditorView): DecorationSet {
     if (declared && !field.onTask) {
       mark = declared.has(field.key)
         ? declaredKey
-        : Decoration.mark({ class: "serat-field-key serat-field-undeclared", attributes: { title: `${field.key} is not a field of ${type}` } });
+        : Decoration.mark({ class: "serat-field-key serat-field-undeclared", attributes: { title: `${field.key} is not a field of ${escapeUntrusted(type!)}` } });
     }
     out.push(mark.range(field.keyFrom, field.keyTo));
     if (field.brackets) out.push(bracket.range(field.brackets[0], field.brackets[0] + 1), bracket.range(field.brackets[1], field.brackets[1] + 1));

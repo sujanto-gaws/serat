@@ -19,16 +19,18 @@ const HEAD = "---\ntype: project\n---\n\n";
 
 let wrapper: VueWrapper;
 let view: EditorView;
+let status: Array<(status: unknown) => void> = [];
 
-async function open(body: string, head = HEAD, registry?: () => Promise<unknown>): Promise<void> {
+async function open(body: string, head = HEAD, registry?: () => Promise<unknown>, linkIpc?: unknown): Promise<void> {
   const queryIpc = {
     query: vi.fn(() => new Promise<never>(() => {})),
     onIndexStatus: vi.fn(async () => () => undefined),
     typeRegistry: vi.fn((registry ?? (async () => ({ kind: "ready", value: REGISTRY }))) as () => Promise<any>),
   };
-  wrapper = mount(CodeMirrorEditor, { attachTo: document.body, props: { queryIpc } });
+  wrapper = mount(CodeMirrorEditor, { attachTo: document.body, props: { queryIpc, vaultId: "vA", ...(linkIpc ? { linkIpc } : {}) } as never });
   await flushPromises();
   view = (wrapper.element.querySelector(".cm-editor-host")!.shadowRoot!.querySelector(".cm-content") as any).cmTile.root.view;
+  status = queryIpc.onIndexStatus.mock.calls.map((call) => (call as unknown[])[0] as (s: unknown) => void);
   const text = head + body;
   const caret = text.indexOf("‸");
   // A loaded note: a popup accepts nothing in a read-only editor.
@@ -47,10 +49,18 @@ const type = (text: string) => {
   const at = view.state.selection.main.head;
   view.dispatch({ changes: { from: at, insert: text }, selection: { anchor: at + text.length }, userEvent: "input.type" });
 };
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+/** Past the typing delay and the popup's first moments; on a loaded machine, until nothing is still being asked. */
 const settle = async () => {
-  await new Promise((done) => setTimeout(done, 200));
+  await sleep(200);
+  if (completionStatus(view.state) === "pending") {
+    await vi.waitFor(() => expect(completionStatus(view.state)).not.toBe("pending"), { timeout: 10_000 });
+    await sleep(100);
+  }
   await flushPromises();
 };
+// Several editors are mounted in a case: the default limit is short for that on a busy machine.
+vi.setConfig({ testTimeout: 30_000 });
 const labels = () => currentCompletions(view.state).map((c) => c.label);
 const line = () => view.state.doc.lineAt(view.state.selection.main.head).text;
 const caretLine = () => {
@@ -204,6 +214,74 @@ describe("field completion", () => {
     expect(labels()).toEqual(["status", "started"]);
   });
 
+  it("with a blank after the caret the closer still goes after it, so the value lands inside", async () => {
+    for (const [body, asked, wanted] of [
+      ["see (st‸ and more", true, "see (status:: ‸) and more"],
+      ["see (‸ ", false, "see (status:: ‸) "],
+    ] as const) {
+      await open(body);
+      if (asked) startCompletion(view);
+      else type("st");
+      await settle();
+      key("Tab");
+      expect(caretLine()).toBe(wanted);
+      wrapper.unmount();
+    }
+    await open("‸");
+  });
+
+  it("asked for at the end of an open block offers nothing", async () => {
+    for (const body of ["```js\n‸", "~~~\n‸", "<!--\n‸", "<div>\n‸", "> ```\n> ‸"]) {
+      await open(body);
+      startCompletion(view);
+      await settle();
+      expect(labels(), body).toEqual([]);
+      wrapper.unmount();
+    }
+    for (const body of ["```\n```\n‸", "<div>\n\n‸", "<pre></pre>\n‸"]) {
+      await open(body);
+      startCompletion(view);
+      await settle();
+      expect(labels(), body).toContain("status");
+      wrapper.unmount();
+    }
+    await open("‸");
+  });
+
+  it("names a type with its bidi controls shown, in a row and in a mark's title", async () => {
+    await open("‸", "---\ntype: a\u202Eb\n---\n");
+    startCompletion(view);
+    await settle();
+    expect(labels()[0]).not.toContain("\u202E");
+    expect(labels()[0]).toContain("202E");
+    wrapper.unmount();
+    const odd = "p\u202Eq";
+    await open("statsu:: x\n‸", `---\ntype: ${odd}\n---\n`, async () => ({ kind: "ready", value: { types: [{ name: odd, fields: [field("status")] }], truncated: false } }));
+    const title = content().querySelector(".serat-field-undeclared")!.getAttribute("title")!;
+    expect(title).not.toContain("\u202E");
+    expect(title).toContain("202E");
+  });
+
+  it("Tab on a link that cannot be written says why and writes nothing", async () => {
+    const linkIpc = {
+      resolveLinks: async ({ targets }: { targets: string[] }) => targets.map((target) => ({ target, path: "a#b.md", subpath_found: null, via: "index" })),
+      switcherQuery: async ({ seq }: { seq: number }) => ({ seq, discarded: false, corpus: "index", items: [{ path: "a#b.md", link_text: "a#b", candidate: "a#b", matched: "name", title: null }] }),
+      noteAnchors: vi.fn(),
+      onIndexChanged: async () => () => undefined,
+      onIndexStatus: async () => () => undefined,
+    };
+    await open("see [[‸", HEAD, undefined, linkIpc);
+    type("a#".slice(0, 1) + "b");
+    await settle();
+    const row = (content().getRootNode() as ShadowRoot).querySelector(".cm-tooltip-autocomplete li")!;
+    expect(row.className).toContain("serat-completion-refused");
+    const before = view.state.doc.toString();
+    expect(key("Tab").defaultPrevented).toBe(true);
+    expect(view.state.doc.toString()).toBe(before);
+    expect(completionStatus(view.state)).toBeNull();
+    expect(wrapper.emitted("say")?.flat().join()).toContain("a#b");
+  });
+
   it("after Esc stays closed for the same word", async () => {
     await open("‸");
     type("st");
@@ -222,5 +300,67 @@ describe("field completion", () => {
     type("[[st");
     await settle();
     expect(labels()).not.toContain("status");
+  });
+});
+
+describe("the types are one vault's", () => {
+  const other: TypeRegistry = { types: [{ name: "project", fields: [field("state")] }], truncated: false };
+  const ready = (value: TypeRegistry) => ({ kind: "ready" as const, value });
+
+  it("after a switch nothing of the old vault's is marked or offered, until the new one has answered", async () => {
+    const waits: Array<(value: unknown) => void> = [];
+    let first = true;
+    await open("status:: x\nst‸", HEAD, () => {
+      if (first) {
+        first = false;
+        return Promise.resolve(ready(REGISTRY));
+      }
+      return new Promise((resolve) => waits.push(resolve));
+    });
+    expect(marks()[0]![1]).toBe("serat-field-key serat-field-declared");
+    startCompletion(view);
+    await settle();
+    expect(labels()).toEqual(["status", "started"]);
+
+    await wrapper.setProps({ vaultId: "vB" } as never);
+    expect(completionStatus(view.state)).toBeNull();
+    expect(marks()[0]![1]).toBe("serat-field-key");
+    startCompletion(view);
+    await settle();
+    expect(labels()).toEqual(["Reading types\u2026"]);
+    expect(waits).toHaveLength(1);
+    waits[0]!(ready(other));
+    await settle();
+    expect(marks()[0]![1]).toBe("serat-field-key serat-field-undeclared");
+  });
+
+  it("an answer the old vault gives late is dropped, and the new one is asked all the same", async () => {
+    const waits: Array<(value: unknown) => void> = [];
+    await open("status:: x\n‸", HEAD, () => new Promise((resolve) => waits.push(resolve)));
+    const old = waits.length;
+    await wrapper.setProps({ vaultId: "vB" } as never);
+    expect(waits.length).toBe(old + 1); // not held up by what the old vault still owes
+    waits[old]!(ready(other));
+    await flushPromises();
+    for (const answer of waits.slice(0, old)) answer(ready(REGISTRY));
+    await flushPromises();
+    expect(marks()[0]![1]).toBe("serat-field-key serat-field-undeclared");
+  });
+
+  it("the new vault's index becoming ready is asked about, whatever the old one's last state", async () => {
+    let answer: unknown = ready(REGISTRY);
+    await open("‸", HEAD, async () => answer);
+    const say = () => status.forEach((listener) => listener({ vault_id: "vA", state: { kind: "ready", note_count: 1 } }));
+    say();
+    await flushPromises();
+    answer = { kind: "not_ready", state: { kind: "opening" } };
+    await wrapper.setProps({ vaultId: "vB" } as never);
+    await flushPromises();
+    answer = ready(other);
+    say();
+    await flushPromises();
+    startCompletion(view);
+    await settle();
+    expect(labels()).toEqual(["state"]);
   });
 });

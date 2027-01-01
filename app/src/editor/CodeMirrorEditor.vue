@@ -29,7 +29,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onErrorCaptured, onMounted, ref, shallowRef, watch } from "vue";
 
-import { autocompletion, startCompletion } from "@codemirror/autocomplete";
+import { autocompletion, closeCompletion, startCompletion } from "@codemirror/autocomplete";
 import { historyField, isolateHistory, redo, undo } from "@codemirror/commands";
 import { ChangeSet, Compartment, type EditorSelection, EditorState, type Extension, Prec, type Text, Transaction } from "@codemirror/state";
 import { EditorView, placeholder } from "@codemirror/view";
@@ -868,6 +868,10 @@ watch(
     if (id && buffer && bufferVaultId === null) bufferVaultId = id;
     indexReady = false;
     forgetResolutions(); // the other vault's answers are not this one's (#436)
+    // Nor are its types (#366): an open popup would still offer them.
+    if (view) closeCompletion(view);
+    typesReady = false;
+    types.reset();
   },
 );
 

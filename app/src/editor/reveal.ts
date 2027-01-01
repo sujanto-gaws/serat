@@ -21,7 +21,7 @@
 // `ListMark` is not hidden: a bullet becomes a glyph widget off the selected line and an ordered numeral stays
 // visible (editor.md, Block level). `scanReveal` also returns the per-line classes the design CSS keys on.
 //
-// `SeratBlockRef` and `SeratField` are excluded on purpose — components.md
+// `SeratBlockRef` is excluded on purpose — components.md
 // §3: "always visible (never hidden by the reveal rule — they are
 // structurally load-bearing, not typographic decoration)".
 

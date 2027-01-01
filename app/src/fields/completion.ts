@@ -16,6 +16,7 @@ import type { EditorView } from "@codemirror/view";
 import { fieldHost } from "@/fields/registry";
 import { closers, noFieldAt, noteType, onTask } from "@/fields/scan";
 import type { TypeField } from "@/ipc/generated/TypeField";
+import { escapeUntrusted } from "@/refused/refusedText";
 
 export interface FieldCompletion extends Completion {
   seratField: { requested: boolean; inert: boolean };
@@ -51,9 +52,10 @@ function insert(view: EditorView, name: string, from: number, to: number, opener
     view.dispatch({ changes: { from, to, insert: name }, selection: { anchor: from + name.length }, userEvent: "input.complete" });
     return;
   }
-  const space = after.startsWith(" ") ? "" : " ";
   const needsCloser = opener !== null && !closers(line.text.slice(0, from - line.from) + name + after, () => false).has(from - line.from - 1);
   const closer = needsCloser ? (opener === "[" ? "]" : ")") : "";
+  // A closer goes after the caret, so the blank before the caret is always written with it.
+  const space = needsCloser || !after.startsWith(" ") ? " " : "";
   view.dispatch({
     changes: { from, to, insert: `${name}::${space}${closer}` },
     selection: { anchor: from + name.length + 3 },
@@ -97,7 +99,8 @@ export function fieldCompletionSource(context: CompletionContext): CompletionRes
   const declared = types.get(name);
   if (!declared) {
     const near = [...types.keys()].find((other) => other.toLowerCase() === name.toLowerCase());
-    return no(near ? `No type \u201C${name}\u201D. Did you mean \u201C${near}\u201D?` : `No type note declares \u201C${name}\u201D.`);
+    const said = escapeUntrusted(name);
+    return no(near ? `No type \u201C${said}\u201D. Did you mean \u201C${escapeUntrusted(near)}\u201D?` : `No type note declares \u201C${said}\u201D.`);
   }
 
   const task = onTask(state, from);
@@ -107,12 +110,12 @@ export function fieldCompletionSource(context: CompletionContext): CompletionRes
     for (const field of fields) field.detail = `${field.kind}, goes to the task`;
     for (const extra of TASK_FIELDS) if (!fields.some((f) => f.name === extra)) fields.push({ name: extra, detail: "goes to the task", kind: "" });
   }
-  if (fields.length === 0) return no(`${name} declares no fields for the body.`);
+  if (fields.length === 0) return no(`${escapeUntrusted(name)} declares no fields for the body.`);
   // Typing opens it for a prefix in its own case only: a sentence starts `Status`, a field `status`.
   const matches = fields.filter((field) => (explicit ? field.name.toLowerCase().startsWith(word.toLowerCase()) : field.name.startsWith(word)));
-  if (matches.length === 0) return no(`No field of ${name} starts with \u201C${word}\u201D.`);
+  if (matches.length === 0) return no(`No field of ${escapeUntrusted(name)} starts with \u201C${word}\u201D.`);
 
-  const section = { name: `${name} fields` };
+  const section = { name: `${escapeUntrusted(name)} fields` };
   const options: FieldCompletion[] = matches.map((field, index) => ({
     label: field.name,
     detail: field.detail,
