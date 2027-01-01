@@ -44,9 +44,9 @@ const CAUSES = {
   read_only: "Serat cannot write to the .serat folder in your vault. Once it can be written to, Serat catches up by itself.",
   other: "This may be one note or every change. If this stays, open the vault again. If it comes back, search may go on missing that change.",
 };
-const SAFE = "The notes Serat has saved are safe: the index is only a copy of them.";
+const SAFE = "This does not harm your notes: the index is only a copy of them.";
 const SAFE_WRITING =
-  "The notes Serat has saved are safe. Saving may fail too: if the status bar says a note is not saved, deal with that first.";
+  "This does not harm the notes Serat has saved. Saving may fail too: if the status bar says a note is not saved, deal with that first.";
 const UNSAVED = "A note is not saved. See to that first, in the status bar, and do not close Serat before it is saved.";
 const IN_SEARCH = "Some changes may be missing. See the status bar.";
 
@@ -157,6 +157,7 @@ describe("search is behind", () => {
       stand();
       await flushPromises();
       expect(paragraphs()).toEqual([UNSAVED, SECOND, words]);
+      expect(panel().text()).not.toContain("does not harm"); // no line about the saved notes
       expect(panel().text()).not.toContain("are safe");
       const dot = panel().get('[data-testid="behind-unsaved"] .index-behind-dot');
       expect(dot.attributes("aria-hidden")).toBe("true");
@@ -173,7 +174,7 @@ describe("search is behind", () => {
     });
   });
 
-  it("TC-234: changes lost with a closed vault leave the notes safe, and the strip's words whole", async () => {
+  it("TC-234: changes lost with a closed vault leave the line about the saved notes, and the strip's words whole", async () => {
     await open();
     await status({ behind: "locked" });
     await toggle().trigger("click");

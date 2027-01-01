@@ -18,7 +18,7 @@ import { useScrollFocus } from "@/strip/useScrollFocus";
 const props = defineProps<{
   /** `null`: not behind, and then nothing is drawn. */
   cause: BehindCause | null;
-  /** A `not saved` line stands on the strip: no line may then say that the notes are safe. */
+  /** A `not saved` line stands on the strip: no line about the saved notes is then added. */
   unsaved: boolean;
   /** The index state's own text: it holds that text's place while `unsaved`. */
   stateText: string;
