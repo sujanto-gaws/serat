@@ -738,10 +738,18 @@ pub trait IndexOpen: Send + 'static {
 ///
 /// # Errors
 ///
-/// The sentence for the user.
-pub(crate) fn check_folder(root: &Path, vault: Option<&serat_vault::Vault>) -> Result<(), String> {
-    let unopened = |err: &dyn std::fmt::Display| {
-        format!("the vault folder could not be opened to check its index: {err}")
+/// [`IndexError::VaultFolder`] for a folder that is gone or not recognised;
+/// [`IndexError::Io`] for one that cannot be looked at. [`said`] has the sentence for the
+/// user.
+///
+/// [`IndexError::VaultFolder`]: serat_core::IndexError::VaultFolder
+/// [`IndexError::Io`]: serat_core::IndexError::Io
+pub(crate) fn check_folder(
+    root: &Path,
+    vault: Option<&serat_vault::Vault>,
+) -> Result<(), serat_core::IndexError> {
+    let unopened = |err: &dyn std::fmt::Display| serat_core::IndexError::Io {
+        message: format!("the vault folder could not be opened to check its index: {err}"),
     };
     let Some(vault) = vault else {
         let meta = std::fs::metadata(root).map_err(|err| unopened(&err))?;
@@ -753,17 +761,20 @@ pub(crate) fn check_folder(root: &Path, vault: Option<&serat_vault::Vault>) -> R
     };
     match vault.check_folder_and_witness("") {
         Ok(()) => Ok(()),
-        // The words an open and a try have had for another folder (#394).
-        Err(serat_core::VaultError::VaultFolder {
-            problem: serat_core::FolderProblem::NotRecognised,
-            ..
-        }) => Err(
-            "the folder at this path is not the one that was opened; open the vault again"
-                .to_owned(),
-        ),
-        Err(serat_core::VaultError::VaultFolder { problem, .. }) => Err(unopened(&problem)),
+        Err(serat_core::VaultError::VaultFolder { problem, .. }) => {
+            Err(serat_core::IndexError::VaultFolder { problem })
+        }
         Err(serat_core::VaultError::Io { message, .. }) => Err(unopened(&message)),
         Err(err) => Err(unopened(&err)),
+    }
+}
+
+/// What the user is told of an error of [`check_folder`]: the message alone, without the
+/// words [`serat_core::IndexError`] puts before it.
+fn said(error: &serat_core::IndexError) -> String {
+    match error {
+        serat_core::IndexError::Io { message } => message.clone(),
+        other => other.to_string(),
     }
 }
 
@@ -920,10 +931,15 @@ impl IndexOpen for SeratIndexOpen {
                 // spawning the actor (`AppState::open_vault_with`); reaching this
                 // arm means the directory went away or became unreadable in the
                 // gap, which is design goal 5's territory, not a bug to unwrap past.
+                // A folder that is gone is said with its own sentence.
+                let message = match check_folder(vault_root, self.vault.as_deref()) {
+                    Err(problem) => said(&problem),
+                    Ok(()) => {
+                        format!("the vault folder could not be opened to check its index: {err}")
+                    }
+                };
                 publish(IndexState::Unavailable {
-                    message: format!(
-                        "the vault folder could not be opened to check its index: {err}"
-                    ),
+                    message,
                     path: index_dir.display().to_string(),
                 });
                 return;
@@ -962,15 +978,14 @@ impl IndexOpen for SeratIndexOpen {
             {
                 (hook.0)();
             }
-            check_folder(vault_root, self.vault.as_deref()).map_err(|message| {
-                refused.replace(Some(message.clone()));
-                serat_core::IndexError::Io { message }
+            check_folder(vault_root, self.vault.as_deref()).inspect_err(|error| {
+                refused.replace(Some(said(error)));
             })
         };
         let result = loop {
-            if let Err(message) = check_folder(vault_root, self.vault.as_deref()) {
+            if let Err(error) = check_folder(vault_root, self.vault.as_deref()) {
                 clear_reason();
-                publish(unavailable(message));
+                publish(unavailable(said(&error)));
                 return;
             }
             let bulk = source.bulk();
@@ -1070,6 +1085,12 @@ impl IndexOpen for SeratIndexOpen {
                     message: held_gave_up_message(self.retry_bound),
                     path: index_dir.display().to_string(),
                 });
+            }
+            // A note read while the index was built met the folder's no: nothing else
+            // is to be said.
+            Err(err @ serat_core::IndexError::VaultFolder { .. }) => {
+                clear_reason();
+                publish(unavailable(err.to_string()));
             }
             Err(err) => publish(IndexState::Unavailable {
                 message: format!("the index could not be opened or rebuilt: {err}"),
@@ -2378,8 +2399,10 @@ mod tests {
         opener.expect_folder(Arc::clone(&vault));
         opener.open_cancellable(&root, &index_dir_for(&root), &publish, &|| false);
         let last = states.lock().expect("states").pop();
+        // The folder's sentence alone: nothing was listed.
+        let sentence = serat_core::FolderProblem::NotRecognised.to_string();
         assert!(
-            matches!(last, Some(IndexState::Unavailable { .. })),
+            matches!(&last, Some(IndexState::Unavailable { message, .. }) if *message == sentence),
             "{last:?}"
         );
         assert!(opener.into_handle().is_none());

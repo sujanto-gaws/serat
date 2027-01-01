@@ -3924,6 +3924,12 @@ fn rebuild_open_index(
     if let Some(hook) = &parts.hooks.taken {
         hook();
     }
+    // Said again if nothing is removed and the number cannot be read: it is the same
+    // index, and `Ready` with 0 notes would look like a loss.
+    let last_ready = match publisher.status().state {
+        IndexState::Ready { note_count } => Some(note_count),
+        _ => None,
+    };
     // The queue holds this writer and reads this database: stopped before either goes.
     parts.extraction.pause();
     publisher.publish(IndexState::Rebuilding {
@@ -3940,14 +3946,19 @@ fn rebuild_open_index(
     // #455: an empty mount point where the vault was gets no index made in it.
     let refused = std::cell::RefCell::new(None);
     let confirm = || {
-        vault.check_folder_and_witness("").map_err(|err| {
-            // The sentence of the check itself, as a refused save has it.
-            let message = match &err {
-                serat_core::VaultError::VaultFolder { problem, .. } => problem.to_string(),
-                _ => err.to_string(),
-            };
-            refused.replace(Some(message.clone()));
-            serat_core::IndexError::Vault { message }
+        vault.check_folder_and_witness("").map_err(|err| match err {
+            serat_core::VaultError::VaultFolder { problem, .. } => {
+                serat_core::IndexError::VaultFolder { problem }
+            }
+            err => {
+                // The system's message alone: the question names no path.
+                let message = match err {
+                    serat_core::VaultError::Io { message, .. } => message,
+                    other => other.to_string(),
+                };
+                refused.replace(Some(message.clone()));
+                serat_core::IndexError::Vault { message }
+            }
         })
     };
     let rebuilt = handle.rebuild_in_place(
@@ -3962,8 +3973,10 @@ fn rebuild_open_index(
         },
     );
     match rebuilt {
-        Ok((handle, _report)) => {
-            let note_count = handle.note_count().unwrap_or(0);
+        Ok((handle, report)) => {
+            let note_count = handle
+                .note_count()
+                .unwrap_or_else(|_| u32::try_from(report.notes).unwrap_or(u32::MAX));
             if !put_back(parts, handle) {
                 return Ok(());
             }
@@ -3988,7 +4001,7 @@ fn rebuild_open_index(
                 // again.
                 handle.distrust();
             }
-            let note_count = handle.note_count().unwrap_or(0);
+            let note_count = handle.note_count().ok().or(last_ready).unwrap_or(0);
             if !put_back(parts, *handle) {
                 return Ok(());
             }
@@ -4016,13 +4029,7 @@ fn rebuild_open_index(
             // No queue will run again, so nothing is said of extraction.
             publisher.clear_extraction();
             // The folder's own sentence, where the build ended on it (#455).
-            let why = refused.take().unwrap_or_else(|| match &err {
-                // A read that met the folder's no carries its sentence alone.
-                serat_core::IndexError::Vault { message } if is_folder_sentence(message) => {
-                    message.clone()
-                }
-                _ => err.to_string(),
-            });
+            let why = refused.take().unwrap_or_else(|| err.to_string());
             publisher.publish(IndexState::Unavailable {
                 message: format!("the index could not be rebuilt: {why}"),
                 path: index_dir.display().to_string(),
@@ -4034,14 +4041,6 @@ fn rebuild_open_index(
             })
         }
     }
-}
-
-/// Whether `message` is what the check of the vault's folder says when it says no.
-fn is_folder_sentence(message: &str) -> bool {
-    use serat_core::FolderProblem as Problem;
-    [Problem::Missing, Problem::NotRecognised]
-        .iter()
-        .any(|problem| problem.to_string() == message)
 }
 
 /// [`RebuildParts`] held weakly, for the background index check's long wait.

@@ -315,6 +315,15 @@ pub enum IndexError {
         message: String,
     },
 
+    /// The folder at the vault's path is not there or is not the vault's (#399): what a
+    /// read in a build, or the caller's question, answered. Nothing is wrong with the
+    /// index. Its text is the folder's sentence, the same wherever Serat says it.
+    #[error("{problem}")]
+    VaultFolder {
+        /// Which of the two it is.
+        problem: FolderProblem,
+    },
+
     /// The writer thread is gone, so no further writes can be accepted.
     ///
     /// Under ADR-0001 this is the only way a write fails for a reason that is not

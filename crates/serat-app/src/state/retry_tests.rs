@@ -11,9 +11,10 @@ use super::*;
 use crate::ipc::{NoteBufferArgs, OpeningReason, Pos};
 
 const NOTE: &str = "10-projects/serat.md";
-const OTHER_FOLDER: &str =
-    "the folder at this path is not the one that was opened; open the vault again";
-const NO_FOLDER: &str = "the vault folder could not be opened to check its index: ";
+/// The one sentence for a folder that is not recognised (architecture §3.4, #399).
+const OTHER_FOLDER: &str = "the vault folder is not recognised; reconnect your drive, or copy \
+                            unsaved text to another app and start Serat again";
+const NO_FOLDER: &str = "the vault folder is not there";
 
 #[derive(Debug, Clone)]
 enum Seen {
@@ -573,8 +574,7 @@ fn a_try_makes_no_index_in_another_folder_at_the_same_path() {
     assert!(is_empty(&dir));
     // No folder at all.
     std::fs::remove_dir(&*dir).expect("remove");
-    let gone = message(retry(&state, &log, &id));
-    assert!(gone.starts_with(NO_FOLDER), "{gone}");
+    assert_eq!(message(retry(&state, &log, &id)), NO_FOLDER);
     assert!(!dir.exists());
     rename(&away.0, &dir);
     assert_ready(retry(&state, &log, &id));

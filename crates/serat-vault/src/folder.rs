@@ -677,10 +677,11 @@ impl Vault {
         let dir = self.root.join(SERAT_DIR);
         stop.at(Step::Directory, hook)?;
         let made = serat_dir(&dir)?;
-        if self.counts(&FileIdentity::look(&self.root)).is_some() {
+        let seen = FileIdentity::look(&self.root);
+        if self.counts(&seen).is_some() {
             let mut state = self.proofs.lock();
             state.had_serat |= state.acceptances == began;
-        } else if made {
+        } else if made && seen.is_ok() {
             // Another folder took its place: in an empty one this would stay as the
             // witness. Only an empty folder goes.
             let _ = fs::remove_dir(&dir);

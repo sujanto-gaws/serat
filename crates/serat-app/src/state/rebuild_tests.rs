@@ -579,10 +579,42 @@ fn a_question_that_fails_during_a_rebuild_is_said_in_its_own_words() {
         !message.contains("could not be listed"),
         "the build's words: {message}"
     );
+    // The system's message alone: the question names no path.
+    assert!(!message.contains("io error on"), "{message}");
     let now = vault.state.index_status().state;
     let said = format!("the index could not be rebuilt: {message}");
     assert!(
         matches!(&now, IndexState::Unavailable { message, .. } if *message == said),
         "{now:?}"
     );
+}
+
+/// #455: a refused rebuild says `Ready` with the notes the old index has, never with 0,
+/// though the number cannot be read from a folder that is gone.
+#[cfg(unix)]
+#[test]
+fn a_refused_rebuild_never_says_the_index_has_no_notes() {
+    for reason in [RebuildReason::UserRequested, RebuildReason::Corrupt] {
+        let vault = unwatched("no-zero", false);
+        let statuses: Arc<Mutex<Vec<IndexState>>> = Arc::default();
+        let said = Arc::clone(&statuses);
+        vault.state.events.install(move |status| {
+            said.lock().expect("statuses").push(status.state.clone());
+        });
+        // The last `Ready` has the three notes.
+        std::fs::write(vault.root.join("c.md"), "text\n").expect("a third note");
+        vault.state.rebuild_index().expect("rebuild");
+        statuses.lock().expect("statuses").clear();
+        std::fs::rename(&vault.root, &vault.away).expect("move away");
+        let parts = vault.state.rebuild_parts().expect("open");
+        rebuild_open_index(&parts, reason, None).expect_err("refused");
+        let seen = statuses.lock().expect("statuses").clone();
+        assert!(
+            !seen.contains(&IndexState::Ready { note_count: 0 }),
+            "{seen:?}"
+        );
+        let now = vault.state.index_status().state;
+        assert_eq!(now, IndexState::Ready { note_count: 3 });
+        std::fs::rename(&vault.away, &vault.root).expect("move back");
+    }
 }

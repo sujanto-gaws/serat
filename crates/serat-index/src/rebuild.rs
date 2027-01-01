@@ -349,8 +349,11 @@ fn build_waiting(
     // catch-up's window.
     let caught_up_from_ms = now_ms();
     let started = Instant::now();
-    let entries = source.entries().map_err(|err| IndexError::Vault {
-        message: err.to_string(),
+    let entries = source.entries().map_err(|err| match err {
+        VaultError::VaultFolder { problem, .. } => IndexError::VaultFolder { problem },
+        err => IndexError::Vault {
+            message: err.to_string(),
+        },
     })?;
     let walk = started.elapsed();
 
@@ -555,9 +558,7 @@ fn index_one(
             // The folder's own sentence, as the question's answer has it (#455): the
             // file that happened to be read says nothing to the user.
             Err(VaultError::VaultFolder { problem, .. }) => {
-                return Err(Unindexed::Lost(IndexError::Vault {
-                    message: problem.to_string(),
-                }));
+                return Err(Unindexed::Lost(IndexError::VaultFolder { problem }));
             }
             Err(_) => return Err(Unindexed::Skip),
         }
@@ -1039,8 +1040,14 @@ mod tests {
             &dir.path().join("index"),
         )
         .expect_err("not ready without its notes");
-        let sentence = serat_core::FolderProblem::NotRecognised.to_string();
-        let is_the_sentence = |error: &IndexError| matches!(error, IndexError::Vault { message } if *message == sentence);
+        let is_the_sentence = |error: &IndexError| {
+            matches!(
+                error,
+                IndexError::VaultFolder {
+                    problem: serat_core::FolderProblem::NotRecognised
+                }
+            ) && error.to_string() == serat_core::FolderProblem::NotRecognised.to_string()
+        };
         assert!(is_the_sentence(&error), "{error:?}");
         assert_eq!(source.reads.load(Ordering::SeqCst), 11);
 
