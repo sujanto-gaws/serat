@@ -73,14 +73,17 @@
 //! 4. **stdout carries the protocol and nothing else.** A library that prints there
 //!    produces a `ProtocolViolation`. stderr is for a developer: the supervisor drains
 //!    it, keeps at most [`MAX_STDERR_BYTES`], and never stores it, because it can quote
-//!    the document.
+//!    the document. **On macOS stderr is a pipe that nobody can read,** and a write to it
+//!    ends the worker, so that it leaves no crash report (ADR-0024 Amendment 10 §5, not
+//!    built). A library that prints there is not usable on macOS.
 //! 5. **The supervisor spawns the worker by absolute path from the app's own
 //!    installation, never through `PATH`,** with an empty environment and a working
 //!    directory that is not inside the vault. **On Windows the environment holds
 //!    `SystemRoot` and `LOCALAPPDATA` and nothing else,** because Windows does not create
 //!    a process in an AppContainer without them. A worker reads no environment variable,
 //!    so rule 7 holds (ADR-0024 Amendment 9). On macOS the program that is started is
-//!    `/usr/bin/sandbox-exec`, also by absolute path, and it becomes the worker
+//!    `/bin/bash` with a fixed text that closes every descriptor but the first three. It
+//!    becomes `/usr/bin/sandbox-exec`, and that becomes the worker, all by absolute path
 //!    (Amendment 10, not built).
 //! 6. **The supervisor enforces every limit itself.** The worker's own limits are the
 //!    second barrier: they are set by the process they are meant to contain. The
