@@ -49,6 +49,17 @@ pub(crate) fn write_exclusive(temp: &Path, bytes: &[u8]) -> std::io::Result<i64>
     Ok(crate::walk::mtime_ms(&file.metadata()?))
 }
 
+/// Create the empty file `path`, new, and flush it (the session token, task #399).
+// Write-only, on a file this call creates: nothing of the vault is read (ADR-0018).
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn create_empty(path: &Path) -> std::io::Result<()> {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    sync_all(&file, crate::save_phases::Fsync::File)
+}
+
 /// Write `bytes` to a new temp file in `parent` and return its path and the mtime (unix
 /// ms) of the bytes, taken from the open handle before any rename. Rename preserves
 /// mtime (POSIX `rename`, Windows `MoveFileEx`), so this mtime always predates the
@@ -117,7 +128,7 @@ fn sync_all(file: &fs::File, what: crate::save_phases::Fsync) -> std::io::Result
 /// Windows has no directory handle to sync.
 // Opens a directory and reads no bytes (ADR-0018 C1).
 #[allow(clippy::disallowed_methods)]
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Ok(handle) = fs::File::open(dir) {
         let _ = sync_all(&handle, crate::save_phases::Fsync::Dir);
@@ -236,7 +247,8 @@ mod tests {
     }
 
     /// Test files that are `#[cfg(test)]` modules in their entirety (declared so in lib.rs).
-    const TEST_ONLY_FILES: [&str; 4] = [
+    const TEST_ONLY_FILES: [&str; 5] = [
+        "folder_tests.rs",
         "ignore_file_tests.rs",
         "not_local_tests.rs",
         "patch_props.rs",

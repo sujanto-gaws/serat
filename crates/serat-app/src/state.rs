@@ -42,11 +42,12 @@ use crate::ipc::{
     HydrateArgs, Hydrated, HydrationProgress, IndexChanged, IndexRead, IndexState, IndexStatus,
     IpcError, KeybindingChange, KeybindingOverride, LinkResolution, MarkTreeArgs,
     NOT_LOCAL_LIST_MAX, NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
-    NoteWarnings, OpenVaultArgs, Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs,
-    RebaseBufferArgs, RefusedName, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SearchArgs,
-    SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs,
-    SwitcherResults, ThemeSetting, TreeStatus, TypeRegistry, UNREAD_NOTES_LIST_MAX, UiSettings,
-    UnreadNotesList, UnreadNotesListArgs, VaultOpened, WriteFileArgs,
+    NoteWarnings, OpenVaultArgs, PaintPoints, Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs,
+    ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs,
+    SearchArgs, SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs,
+    SwitcherQueryArgs, SwitcherResults, ThemeSetting, TreeStatus, TypeRegistry,
+    UNREAD_NOTES_LIST_MAX, UiSettings, UnreadNotesList, UnreadNotesListArgs, VaultOpened,
+    WriteFileArgs,
 };
 use crate::settings::{MAX_BINDING_TEXT, Settings};
 use crate::startup::{self, PaintEvidenceRejected, Startup, WatcherOutcome};
@@ -519,6 +520,15 @@ pub(crate) struct OpenHooks {
     /// Paths the opened vault treats as online-only (ADR-0018 C9).
     #[cfg(test)]
     pub(crate) not_local: Option<Marked>,
+    /// Called on the thread that rebuilds a damaged index, before it looks at the vault.
+    #[cfg(test)]
+    pub(crate) before_damage_rebuild: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called on that thread when it has done what it does.
+    #[cfg(test)]
+    pub(crate) after_damage_rebuild: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called by the background index check once it has looked, before it acts on that.
+    #[cfg(test)]
+    pub(crate) after_check: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Runs on a download's thread before each chunk, with the bytes read so far.
     #[cfg(test)]
     pub(crate) hydrate_chunk: Option<crate::hydrate::ChunkHook>,
@@ -578,8 +588,14 @@ impl OpenVault {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        if let Some(handle) = handle
-            && let Err(err) = handle.close()
+        if let Some(mut handle) = handle
+            && let Err(err) = {
+                // Damage the writer met since the last tick is remembered too.
+                if handle.writer_status().damaged() {
+                    handle.distrust();
+                }
+                handle.close()
+            }
         {
             eprintln!("serat: the index did not close cleanly: {err}");
         }
@@ -1331,8 +1347,55 @@ impl AppState {
             extraction: Arc::downgrade(&extraction),
             detached: Arc::clone(&self.detached),
         };
+        // #423: what the consumer learns of the index's health.
+        let told = Arc::downgrade(&publisher);
+        indexer.on_behind(move |cause| {
+            if let Some(publisher) = told.upgrade() {
+                publisher.set_behind(cause.map(behind_cause));
+            }
+        });
+        let (damaged, damaged_checks) = (weak_parts.clone(), Arc::clone(&checks));
+        #[cfg(test)]
+        let held = self.hooks.before_damage_rebuild.clone();
+        #[cfg(test)]
+        let done = self.hooks.after_damage_rebuild.clone();
+        indexer.on_damage(move |met| {
+            let (weak, checks) = (damaged.clone(), Arc::clone(&damaged_checks));
+            #[cfg(test)]
+            let held = held.clone();
+            #[cfg(test)]
+            let done = done.clone();
+            let spawned = std::thread::Builder::new()
+                .name("serat-damage-rebuild".to_owned())
+                .spawn(move || {
+                    #[cfg(test)]
+                    if let Some(hook) = held {
+                        hook();
+                    }
+                    // Nothing for a vault that has closed: the next open rebuilds.
+                    let Some(parts) = weak.live(&checks) else {
+                        return;
+                    };
+                    let reason = crate::ipc::RebuildReason::Corrupt;
+                    if let Err(err) = rebuild_open_index(&parts, reason, Some(&met)) {
+                        eprintln!("serat: the damaged index was not rebuilt: {err:?}");
+                    }
+                    #[cfg(test)]
+                    if let Some(hook) = done {
+                        hook();
+                    }
+                });
+            if let Err(err) = &spawned {
+                eprintln!("serat: the rebuild of the damaged index could not start: {err}");
+            }
+            spawned.is_ok()
+        });
         let hook_checks = Arc::clone(&checks);
         let timing = self.check_timing;
+        #[cfg(test)]
+        let checked = self.hooks.after_check.clone();
+        #[cfg(not(test))]
+        let checked: Option<Arc<dyn Fn() + Send + Sync>> = None;
         let extracting = Arc::downgrade(&extraction);
         indexer.on_caught_up(move |unclean| {
             if let Some(extraction) = extracting.upgrade() {
@@ -1342,9 +1405,12 @@ impl AppState {
                 return;
             }
             let (weak, checks) = (weak_parts.clone(), Arc::clone(&hook_checks));
+            let checked = checked.clone();
             let spawned = std::thread::Builder::new()
                 .name("serat-quick-check".to_owned())
-                .spawn(move || background_index_check(&weak, &checks, timing));
+                .spawn(move || {
+                    background_index_check(&weak, &checks, timing, checked.as_deref());
+                });
             if let Err(err) = spawned {
                 eprintln!("serat: the background index check could not start: {err}");
             }
@@ -1428,6 +1494,8 @@ impl AppState {
                 });
             }),
         });
+        let rooted = Arc::clone(&self.startup);
+        tree.on_root_sent(move |source| rooted.mark_root_sent(source));
         let editor = Editor::new(
             Arc::clone(&vault),
             vault_id.clone(),
@@ -1950,6 +2018,7 @@ impl AppState {
                 wal_pinned_bytes: None,
                 index_check_problems: None,
                 not_local: None,
+                behind: None,
                 unread_notes: None,
                 extraction: None,
                 root: None,
@@ -2366,6 +2435,7 @@ impl AppState {
     /// [`IpcError::VaultNotFound`] with no vault open; [`IpcError::Io`] if the
     /// operating system refuses a thread.
     pub fn open_tree(&self, send: TreeSender) -> Result<(), IpcError> {
+        self.startup.mark_tree_asked();
         self.tree()?.open(send).map_err(|err| IpcError::Io {
             path: String::new(),
             message: format!("could not start the tree thread: {err}"),
@@ -2381,7 +2451,8 @@ impl AppState {
             // The cold start's tree term is the stream's own recorded first screen, never
             // a second clock reading (task #141, ADR-0015 section 5).
             if let Some(ms) = tree.marks().first_screen_ms {
-                self.startup.mark_tree_first_screen(ms);
+                self.startup
+                    .mark_tree_first_screen(ms, args.root_applied_ms, args.sent_ms);
             }
         }
     }
@@ -2524,10 +2595,15 @@ impl AppState {
         first_contentful_paint_ms: Option<f64>,
         raf1_ms: f64,
         raf2_ms: f64,
+        points: PaintPoints,
     ) -> Result<f64, PaintEvidenceRejected> {
-        self.mark_first_paint_reporting(first_contentful_paint_ms, raf1_ms, raf2_ms, &|line| {
-            eprintln!("{line}");
-        })
+        self.mark_first_paint_reporting(
+            first_contentful_paint_ms,
+            raf1_ms,
+            raf2_ms,
+            points,
+            &|line| eprintln!("{line}"),
+        )
     }
 
     /// [`AppState::mark_first_paint`] with the rejection line sent to `sink` (task #178).
@@ -2538,10 +2614,11 @@ impl AppState {
         first_contentful_paint_ms: Option<f64>,
         raf1_ms: f64,
         raf2_ms: f64,
+        points: PaintPoints,
         sink: &dyn Fn(&str),
     ) -> Result<f64, PaintEvidenceRejected> {
         let marked = startup::validate_paint_evidence(first_contentful_paint_ms, raf1_ms, raf2_ms)
-            .and_then(|evidence| self.startup.mark_first_paint(evidence, raf2_ms));
+            .and_then(|evidence| self.startup.mark_first_paint(evidence, raf2_ms, points));
         if let Err(rejected) = &marked
             && self.boot.trace.is_some()
         {
@@ -2934,6 +3011,7 @@ impl AppState {
         rebuild_open_index(
             &self.rebuild_parts()?,
             crate::ipc::RebuildReason::UserRequested,
+            None,
         )
     }
 
@@ -2990,6 +3068,8 @@ impl AppState {
         extraction.resume();
         watch.ask();
         // Whatever changed while there was no index is found by comparing everything.
+        // #423: a press is somebody asking, so everything starts afresh.
+        indexer.reset_health();
         indexer.owe_rescan();
         publisher.publish(IndexState::Opening { reason: None });
         // After `Opening`: this sends the status again, and it described the old index.
@@ -3280,6 +3360,18 @@ impl AppState {
     }
 }
 
+/// serat-index's cause in the contract's terms.
+fn behind_cause(cause: serat_core::IndexCause) -> crate::ipc::BehindCause {
+    use crate::ipc::BehindCause;
+    use serat_core::IndexCause as Core;
+    match cause {
+        Core::Locked => BehindCause::Locked,
+        Core::DiskFull => BehindCause::DiskFull,
+        Core::ReadOnly => BehindCause::ReadOnly,
+        Core::Other => BehindCause::Other,
+    }
+}
+
 /// Everything a rebuild of the open vault's index needs, so it can run from a thread that
 /// holds no `AppState` (task #69).
 #[derive(Clone)]
@@ -3350,13 +3442,43 @@ struct RebuildHooks {
     taken: Option<Arc<dyn Fn() + Send + Sync>>,
     /// In the middle of putting the handle back.
     ending: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Before each file the rebuild reads.
+    loading: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// The rebuild's source, with [`RebuildHooks::loading`] in front of each read.
+#[cfg(test)]
+pub(crate) struct Hooked<'a>(
+    pub(crate) &'a dyn serat_core::NoteSource,
+    pub(crate) Option<Arc<dyn Fn() + Send + Sync>>,
+);
+
+#[cfg(test)]
+impl serat_core::NoteSource for Hooked<'_> {
+    fn entries(&self) -> Result<Vec<serat_core::SourceEntry>, serat_core::VaultError> {
+        self.0.entries()
+    }
+
+    fn load(
+        &self,
+        path: &serat_core::VaultPath,
+    ) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+        if let Some(hook) = &self.1 {
+            hook();
+        }
+        self.0.load(path)
+    }
 }
 
 /// `AppState::rebuild_index`'s work, for `reason`. Holds the check runner's guard for its whole
 /// duration, so it waits for a background index check that is running and none starts under it.
+///
+/// `damaged`: the status of the writer whose index was found damaged. Where the slot holds
+/// another writer by now, that index has been dealt with, and nothing is done.
 fn rebuild_open_index(
     parts: &RebuildParts,
     reason: crate::ipc::RebuildReason,
+    damaged: Option<&Arc<serat_index::WriterStatus>>,
 ) -> Result<(), IpcError> {
     let _exclusive = parts.checks.exclusive();
     let (vault, publisher, slot, search, indexer) = (
@@ -3367,6 +3489,16 @@ fn rebuild_open_index(
         &parts.indexer,
     );
     let index_dir = index_dir_for(vault.root());
+    // Asked under the guard: another rebuild for the same damage has let go of it.
+    let replaced = damaged.is_some_and(|met| {
+        slot.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|handle| !Arc::ptr_eq(&handle.writer_status(), met))
+    });
+    if replaced {
+        return Ok(());
+    }
     // Before the handle is taken, and before it (and so dropped after): from here until
     // this returns, an opening of this vault waits.
     let _registered = Rebuild::register(&parts.detached, vault);
@@ -3380,6 +3512,8 @@ fn rebuild_open_index(
         })?;
     // Closed just now: nobody to rebuild for, and the next opening is waiting.
     if publisher.is_retired() {
+        // Exit retires before it stops the queue: the queue goes before its writer does.
+        parts.extraction.pause();
         // A damaged index is not marked clean.
         if matches!(reason, crate::ipc::RebuildReason::Corrupt) {
             handle.distrust();
@@ -3403,7 +3537,17 @@ fn rebuild_open_index(
     });
     search.suspend();
     let parser = CommonMarkParser::new();
-    let rebuilt = handle.rebuild_in_place(&|| search.close(), &vault.bulk(), &parser, vault.root());
+    let source = vault.bulk();
+    #[cfg(test)]
+    let source = Hooked(&source, parts.hooks.loading.clone());
+    let rebuilt = handle.rebuild_in_place(
+        &|| search.close(),
+        &source,
+        &parser,
+        vault.root(),
+        // A held batch ends the wait when the vault closes (#423).
+        &|| publisher.is_retired(),
+    );
     match rebuilt {
         Ok((handle, _report)) => {
             let note_count = handle.note_count().unwrap_or(0);
@@ -3412,6 +3556,7 @@ fn rebuild_open_index(
             }
             search.epoch.fetch_add(1, Ordering::SeqCst);
             search.resume();
+            indexer.index_rebuilt();
             // `Ready` after `Rebuilding` starts a new queue.
             parts.extraction.resume();
             publisher.publish(IndexState::Ready { note_count });
@@ -3440,6 +3585,9 @@ fn rebuild_open_index(
             parts.extraction.resume();
             // A reconciliation round that met the removal gave up part way.
             indexer.owe_rescan_after_rebuild();
+            if matches!(reason, crate::ipc::RebuildReason::Corrupt) {
+                indexer.damage_kept();
+            }
             publisher.publish(IndexState::Ready { note_count });
             indexer.notifier().changed();
             Err(IpcError::Io {
@@ -3503,6 +3651,7 @@ fn background_index_check(
     weak: &WeakParts,
     checks: &Arc<crate::quick_check::QuickCheckRunner>,
     timing: (std::time::Duration, std::time::Duration),
+    checked: Option<&(dyn Fn() + Send + Sync)>,
 ) {
     let (idle, spacing) = timing;
     let Some(index_dir) = weak
@@ -3515,6 +3664,8 @@ fn background_index_check(
     let poll = crate::quick_check::POLL
         .min(idle / 4)
         .max(std::time::Duration::from_millis(5));
+    // The writer of the index the check looks at.
+    let looked_at = std::cell::RefCell::new(None);
     let ran = checks.run_when_idle(
         idle,
         spacing,
@@ -3530,8 +3681,20 @@ fn background_index_check(
                         .is_some()
             })
         },
-        &|| serat_index::quick_check(&index_dir),
+        &|| {
+            *looked_at.borrow_mut() = weak.live(checks).and_then(|parts| {
+                let slot = parts
+                    .slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                slot.as_ref().map(serat_index::IndexHandle::writer_status)
+            });
+            serat_index::quick_check(&index_dir)
+        },
     );
+    if let Some(hook) = checked {
+        hook();
+    }
     match ran {
         crate::quick_check::Ran::Checked(Ok(serat_index::QuickCheck::Problems(found))) => {
             eprintln!(
@@ -3546,8 +3709,11 @@ fn background_index_check(
                 .publisher
                 .set_check_problems(Some(u32::try_from(found.len()).unwrap_or(u32::MAX)));
             // The fact stays while the rebuild runs, and goes with it.
-            let rebuilt = rebuild_open_index(&parts, crate::ipc::RebuildReason::Corrupt);
-            if rebuilt.is_ok() {
+            let looked_at = looked_at.into_inner();
+            let reason = crate::ipc::RebuildReason::Corrupt;
+            let rebuilt = rebuild_open_index(&parts, reason, looked_at.as_ref());
+            // Also where another had rebuilt it first, unless that one kept the index.
+            if rebuilt.is_ok() && !parts.indexer.damage_stands() {
                 parts.publisher.set_check_problems(None);
             }
         }
@@ -3616,6 +3782,161 @@ mod tests {
         assert!(matches!(err, IpcError::VaultNotFound { .. }), "{err:?}");
     }
 
+    /// TC-246, TC-247 (task #219): what a traced start records between the page's calls
+    /// and Rust: `open_tree` arriving, the root listing's sending and source, and the
+    /// page's points, from the accepted paint attempt and the first tree mark only.
+    #[test]
+    fn a_start_records_the_points_of_the_calls_that_counted() {
+        let dir = fixture("split-points");
+        let state = gateless(&dir);
+        wait_ready(&state);
+        let origin = |ms: f64| PaintPoints {
+            time_origin_ms: Some(ms),
+            ..PaintPoints::default()
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("epoch")
+            .as_secs_f64()
+            * 1000.0;
+        state
+            .mark_first_paint(None, 10.0, 20.0, origin(now + 9e6))
+            .expect_err("refused");
+        state
+            .mark_first_paint(Some(50.0), 10.0, 20.0, origin(now))
+            .expect("accepted");
+        state
+            .mark_first_paint(Some(50.0), 10.0, 20.0, origin(now + 9e6))
+            .expect("a repeat");
+
+        // A tree mark refused before any stream is open leaves its points behind too.
+        state.mark_tree(&MarkTreeArgs {
+            mark: crate::ipc::TreeMark::FirstScreen,
+            entries_in_model: 1,
+            root_applied_ms: Some(9e6),
+            sent_ms: Some(9e6),
+        });
+        let (send, log) = collecting_sender();
+        state.open_tree(send).expect("open_tree");
+        wait_until("WalkSettled", || settled(&log));
+        for root_applied in [100.0, 9e6] {
+            state.mark_tree(&MarkTreeArgs {
+                mark: crate::ipc::TreeMark::FirstScreen,
+                entries_in_model: 1,
+                root_applied_ms: Some(root_applied),
+                sent_ms: Some(root_applied + 1.0),
+            });
+        }
+        state.startup.mark_index_settled();
+        state.startup.mark_buffer_rendered();
+        wait_until("the trace", || state.startup.trace().is_ok());
+        let trace = state.startup.trace().expect("trace");
+        assert!(trace.t0_to_navigation_ms.expect("navigation") < 1e6);
+        assert!(trace.t0_to_tree_asked_ms.expect("asked") > 0.0);
+        assert!(trace.t0_to_root_sent_ms >= trace.t0_to_tree_asked_ms);
+        assert!(trace.root_source.is_some());
+        let applied = trace.t0_to_root_applied_ms.expect("applied");
+        let navigation = trace.t0_to_navigation_ms.expect("navigation");
+        assert!((applied - navigation - 100.0).abs() < 0.01);
+        state.close_vault();
+    }
+
+    /// Task #219: the exit thread writes the trace as soon as a mark wakes it, so a
+    /// mark's points have to be in the trace at that moment. Looked at from inside the
+    /// mark, right after it has woken the waiters, so no thread has to win a race.
+    #[test]
+    fn the_points_are_in_the_trace_when_their_mark_wakes_the_waiters() {
+        let dir = fixture("split-woken");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("epoch")
+            .as_secs_f64()
+            * 1000.0;
+        for paint_last in [true, false] {
+            let state = gateless(&dir);
+            wait_ready(&state);
+            let (send, log) = collecting_sender();
+            state.open_tree(send).expect("open_tree");
+            wait_until("WalkSettled", || settled(&log));
+            state.startup.mark_index_settled();
+            state
+                .startup
+                .mark_watcher(crate::startup::WatcherOutcome::Registered);
+            state.startup.mark_buffer_rendered();
+
+            // What the exit thread would have written, at each wake that completes it.
+            let written = Arc::new(Mutex::new(Vec::new()));
+            let writes = Arc::clone(&written);
+            state.startup.on_woke(move |startup| {
+                if let Ok(trace) = startup.trace() {
+                    writes.lock().expect("traces").push(trace);
+                }
+            });
+            let paint = || {
+                let points = PaintPoints {
+                    time_origin_ms: Some(now),
+                    ..PaintPoints::default()
+                };
+                state
+                    .mark_first_paint(Some(50.0), 10.0, 20.0, points)
+                    .expect("accepted");
+            };
+            let tree = || {
+                state.mark_tree(&MarkTreeArgs {
+                    mark: crate::ipc::TreeMark::FirstScreen,
+                    entries_in_model: 1,
+                    root_applied_ms: Some(100.0),
+                    sent_ms: Some(101.0),
+                });
+            };
+            if paint_last {
+                tree();
+                paint();
+            } else {
+                paint();
+                tree();
+            }
+
+            let written = written.lock().expect("traces");
+            assert_eq!(written.len(), 1, "paint last: {paint_last}");
+            let trace = &written[0];
+            assert!(trace.t0_to_navigation_ms.is_some(), "{paint_last}");
+            assert!(trace.t0_to_root_applied_ms.is_some(), "{paint_last}");
+            assert!(trace.t0_to_tree_sent_ms.is_some(), "{paint_last}");
+            state.close_vault();
+        }
+    }
+
+    /// TC-247 (task #219): a tree asked for before the paint, on a ready index, is read
+    /// from the index, and the trace says so.
+    #[test]
+    fn a_tree_opened_before_the_paint_on_a_ready_index_comes_from_the_index() {
+        let dir = fixture("split-warm");
+        let state = gateless(&dir);
+        wait_ready(&state);
+        let (send, log) = collecting_sender();
+        state.open_tree(send).expect("open_tree");
+        wait_until("WalkSettled", || settled(&log));
+        state.startup.mark_index_settled();
+        state
+            .startup
+            .mark_watcher(crate::startup::WatcherOutcome::Registered);
+        state.startup.mark_buffer_rendered();
+        state.mark_tree(&MarkTreeArgs {
+            mark: crate::ipc::TreeMark::FirstScreen,
+            entries_in_model: 1,
+            root_applied_ms: None,
+            sent_ms: None,
+        });
+        state
+            .mark_first_paint(Some(50.0), 10.0, 20.0, PaintPoints::default())
+            .expect("accepted");
+        let trace = state.startup.trace().expect("complete");
+        assert_eq!(trace.root_source, Some(crate::ipc::TreeSource::Index));
+        assert!(trace.t0_to_root_sent_ms.is_some());
+        state.close_vault();
+    }
+
     #[test]
     fn mark_first_paint_forwards_the_real_argument_not_a_hardcoded_one() {
         // F-397 (task #113): the earlier `commands::mark_first_paint` reached into
@@ -3634,7 +3955,7 @@ mod tests {
             Settings::default(),
         );
         let err = state
-            .mark_first_paint(None, 10.0, 20.0)
+            .mark_first_paint(None, 10.0, 20.0, PaintPoints::default())
             .expect_err("None must be forwarded and refused, not replaced by a valid entry");
         assert!(
             err.reason.contains("no first-contentful-paint entry"),
@@ -3647,7 +3968,7 @@ mod tests {
             Settings::default(),
         );
         let err = state
-            .mark_first_paint(Some(50.0), 20.0, 10.0)
+            .mark_first_paint(Some(50.0), 20.0, 10.0, PaintPoints::default())
             .expect_err("a non-increasing raf pair must be forwarded and refused");
         assert!(err.reason.contains("10.0"), "{err:?}");
         assert!(err.reason.contains("20.0"), "{err:?}");
@@ -3662,7 +3983,9 @@ mod tests {
             Settings::default(),
         );
         assert!(
-            state.mark_first_paint(Some(50.0), 10.0, 20.0).is_ok(),
+            state
+                .mark_first_paint(Some(50.0), 10.0, 20.0, PaintPoints::default())
+                .is_ok(),
             "genuinely valid, internally consistent evidence must still be accepted"
         );
     }
@@ -3684,7 +4007,7 @@ mod tests {
             Settings::default(),
         );
         let err = traced
-            .mark_first_paint_reporting(None, 10.0, 20.0, &sink)
+            .mark_first_paint_reporting(None, 10.0, 20.0, PaintPoints::default(), &sink)
             .expect_err("no paint entry is a rejection");
         let got = lines.lock().unwrap().clone();
         assert_eq!(got.len(), 1, "{got:?}");
@@ -3696,13 +4019,13 @@ mod tests {
 
         // The frame gate's rejection is the other path through the same seam.
         traced
-            .mark_first_paint_reporting(Some(50.0), 20.0, 10.0, &sink)
+            .mark_first_paint_reporting(Some(50.0), 20.0, 10.0, PaintPoints::default(), &sink)
             .expect_err("a non-increasing pair is a rejection");
         assert_eq!(lines.lock().unwrap().len(), 2);
 
         // Accepted evidence prints nothing.
         traced
-            .mark_first_paint_reporting(Some(50.0), 10.0, 20.0, &sink)
+            .mark_first_paint_reporting(Some(50.0), 10.0, 20.0, PaintPoints::default(), &sink)
             .expect("valid");
         assert_eq!(lines.lock().unwrap().len(), 2);
 
@@ -3712,7 +4035,7 @@ mod tests {
             Boot::default(),
             Settings::default(),
         );
-        user.mark_first_paint_reporting(None, 10.0, 20.0, &sink)
+        user.mark_first_paint_reporting(None, 10.0, 20.0, PaintPoints::default(), &sink)
             .expect_err("still rejected");
         assert_eq!(
             lines.lock().unwrap().len(),
@@ -4565,11 +4888,11 @@ mod tests {
         // the assertion runs the only outstanding term is the index one.
         startup.mark_window_created();
         startup
-            .mark_first_paint(42.0, 20.0)
+            .mark_first_paint(42.0, 20.0, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_watcher(WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
 
         let release = Arc::new(std::sync::Barrier::new(2));
         state
@@ -5334,6 +5657,8 @@ mod tests {
         state.mark_tree(&MarkTreeArgs {
             mark: crate::ipc::TreeMark::Complete,
             entries_in_model: 0,
+            root_applied_ms: None,
+            sent_ms: None,
         });
     }
 
@@ -5450,6 +5775,8 @@ mod tests {
         let first = MarkTreeArgs {
             mark: crate::ipc::TreeMark::FirstScreen,
             entries_in_model: 0,
+            root_applied_ms: None,
+            sent_ms: None,
         };
         state.mark_tree(&first);
         assert_eq!(state.tree_marks().expect("marks").rejected, 1);
@@ -5461,6 +5788,8 @@ mod tests {
         state.mark_tree(&MarkTreeArgs {
             mark: crate::ipc::TreeMark::Complete,
             entries_in_model: 3,
+            root_applied_ms: None,
+            sent_ms: None,
         });
         let marks = state.tree_marks().expect("marks");
         assert!(marks.first_screen_ms.is_some() && marks.complete_ms.is_some());
@@ -5478,12 +5807,14 @@ mod tests {
         let first = MarkTreeArgs {
             mark: crate::ipc::TreeMark::FirstScreen,
             entries_in_model: 0,
+            root_applied_ms: None,
+            sent_ms: None,
         };
         // Everything but the tree.
         state.startup.mark_window_created();
         state
             .startup
-            .mark_first_paint(42.0, 20.0)
+            .mark_first_paint(42.0, 20.0, PaintPoints::default())
             .expect("valid paint evidence");
         state.startup.mark_index_settled();
         state.startup.mark_watcher(WatcherOutcome::Registered);
@@ -5522,11 +5853,13 @@ mod tests {
         let first = MarkTreeArgs {
             mark: crate::ipc::TreeMark::FirstScreen,
             entries_in_model: 0,
+            root_applied_ms: None,
+            sent_ms: None,
         };
         state.startup.mark_window_created();
         state
             .startup
-            .mark_first_paint(42.0, 20.0)
+            .mark_first_paint(42.0, 20.0, PaintPoints::default())
             .expect("valid paint evidence");
         state.startup.mark_index_settled();
         state.startup.mark_watcher(WatcherOutcome::Registered);
@@ -6628,7 +6961,7 @@ mod tests {
         let held = serat_index::Reader::open(&serat_index::index_path(&index_dir)).expect("reader");
 
         let parts = state.rebuild_parts().expect("open");
-        let error = rebuild_open_index(&parts, RebuildReason::Corrupt).expect_err("held");
+        let error = rebuild_open_index(&parts, RebuildReason::Corrupt, None).expect_err("held");
         assert!(
             format!("{error:?}").contains("still being read"),
             "{error:?}"
@@ -6695,6 +7028,176 @@ mod tests {
         state.close_vault();
     }
 
+    /// Overwrite the root page of `links`, which `quick_check` finds and an open does not.
+    fn damage_the_links_page(index_db: &Path) {
+        let conn = rusqlite::Connection::open(index_db).expect("open");
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .expect("checkpoint");
+        let root: i64 = conn
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE name = 'links'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("rootpage");
+        let page: i64 = conn
+            .query_row("PRAGMA page_size", [], |r| r.get(0))
+            .expect("page size");
+        drop(conn);
+        let mut bytes = std::fs::read(index_db).expect("read");
+        let start = usize::try_from((root - 1) * page).expect("offset");
+        bytes[start..start + usize::try_from(page).expect("size")].fill(0xFF);
+        std::fs::write(index_db, bytes).expect("damage");
+    }
+
+    /// `index_meta.state` and `clean_close`, as a close left them.
+    fn index_left(index_db: &Path) -> (String, i64) {
+        rusqlite::Connection::open(index_db)
+            .expect("open")
+            .query_row("SELECT state, clean_close FROM index_meta", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("meta")
+    }
+
+    type Statuses = Arc<Mutex<Vec<crate::ipc::IndexStatus>>>;
+
+    /// [`checking_state`], with every status it sends.
+    fn checking_and_logging(dir: &Path) -> (AppState, Statuses) {
+        let seen = Statuses::default();
+        let state = AppState::with_settings(
+            Arc::new(Startup::begin()),
+            Boot::default(),
+            Settings::default(),
+        )
+        .with_walk_gate(Duration::ZERO)
+        .with_check_timing(Duration::from_millis(100), Duration::from_millis(100));
+        let sink = Arc::clone(&seen);
+        state
+            .events
+            .install(move |status| sink.lock().expect("seen").push(status.clone()));
+        state
+            .open_vault(OpenVaultArgs {
+                root: dir.display().to_string(),
+            })
+            .expect("open");
+        (state, seen)
+    }
+
+    fn rebuilt_for(seen: &Statuses, wanted: RebuildReason) -> bool {
+        seen.lock()
+            .expect("seen")
+            .iter()
+            .any(|s| matches!(s.state, IndexState::Rebuilding { reason, .. } if reason == wanted))
+    }
+
+    /// Keep the index of the vault at `dir` from being removed. The hold goes by how the
+    /// path is spelled, and a rebuild spells it from the canonical root: a Windows temp
+    /// folder is often given by a short name (`RUNNER~1`), and a hold on that spelling
+    /// holds nothing.
+    fn hold_index(dir: &Path) -> serat_index::rebuild::Held {
+        let root = std::fs::canonicalize(dir).expect("root");
+        serat_index::rebuild::hold_against_removal(&serat_index::index_path(&index_dir_for(&root)))
+    }
+
+    /// TC-229: damage the background check finds, with the files held so that the rebuild
+    /// keeps them. `behind` at once; the next opening rebuilds without running the check.
+    #[test]
+    fn damage_the_check_finds_in_an_index_that_is_kept_is_rebuilt_at_the_next_open() {
+        let dir = unclean_vault("check-kept");
+        let index_db = dir.join(".serat").join("index.db");
+        damage_the_links_page(&index_db);
+        let held = hold_index(&dir);
+        let (state, _) = checking_and_logging(&dir);
+        wait_until("behind", || {
+            state.index_status().behind == Some(crate::ipc::BehindCause::Other)
+        });
+        let status = state.index_status();
+        assert!(matches!(status.state, IndexState::Ready { .. }));
+        assert!(
+            status.index_check_problems.is_some(),
+            "not the check's find"
+        );
+        state.close_vault();
+        assert_eq!(index_left(&index_db), ("building".to_owned(), 0));
+
+        // Still held: the rebuild cannot be made, and *Try again* is offered.
+        let (state, _) = checking_and_logging(&dir);
+        wait_until("Unavailable", || {
+            matches!(state.index_status().state, IndexState::Unavailable { .. })
+        });
+        state.close_vault();
+
+        drop(held);
+        let (state, seen) = checking_and_logging(&dir);
+        wait_ready(&state);
+        assert!(rebuilt_for(&seen, RebuildReason::Interrupted));
+        assert_eq!(check_runs(&state), 0);
+        state.close_vault();
+    }
+
+    /// TC-229: the write that has the next open rebuild fails. The check then runs, and
+    /// rebuilds a file it finds damaged and leaves a sound one.
+    #[test]
+    fn a_damage_mark_that_is_not_written_leaves_the_next_open_to_check() {
+        for damaged in [false, true] {
+            let dir = fixture(if damaged {
+                "mark-damaged"
+            } else {
+                "mark-sound"
+            });
+            let index_db = dir.join(".serat").join("index.db");
+            let (state, _) = checking_and_logging(&dir);
+            wait_ready(&state);
+            let held = hold_index(&dir);
+            {
+                let guard = state.open_lock();
+                let indexer = &guard.as_ref().expect("open").indexer;
+                indexer.fail_next_round(serat_core::IndexError::Corrupt {
+                    message: "injected".to_owned(),
+                });
+                indexer.owe_rescan_after_rebuild();
+            }
+            wait_until("behind", || {
+                state.index_status().behind == Some(crate::ipc::BehindCause::Other)
+            });
+            state
+                .open_lock()
+                .as_ref()
+                .expect("open")
+                .index_handle
+                .lock()
+                .expect("slot")
+                .as_ref()
+                .expect("the kept handle")
+                .fault_injector()
+                .fail_rebuild_mark();
+            state.close_vault();
+            let (left, clean) = index_left(&index_db);
+            assert_ne!(left, "building", "the mark was written");
+            assert_eq!(clean, 0);
+            drop(held);
+
+            if damaged {
+                damage_the_links_page(&index_db);
+            }
+            let (state, seen) = checking_and_logging(&dir);
+            wait_until("the check", || check_runs(&state) == 1);
+            if damaged {
+                wait_until("its rebuild", || rebuilt_for(&seen, RebuildReason::Corrupt));
+                wait_ready(&state);
+            } else {
+                wait_ready(&state);
+                // Waits for the check to have let go.
+                let checks = Arc::clone(&state.open_lock().as_ref().expect("open").checks);
+                drop(checks.exclusive());
+                assert!(!rebuilt_for(&seen, RebuildReason::Corrupt));
+            }
+            assert!(!rebuilt_for(&seen, RebuildReason::Interrupted));
+            state.close_vault();
+        }
+    }
+
     /// Task #389: the vault closing while a damage-triggered rebuild is still trying
     /// does not mark the damaged index as cleanly closed.
     #[test]
@@ -6704,7 +7207,7 @@ mod tests {
         let held = serat_index::rebuild::hold_against_removal(&serat_index::index_path(&index_dir));
         let parts = state.rebuild_parts().expect("open");
         let rebuild =
-            std::thread::spawn(move || rebuild_open_index(&parts, RebuildReason::Corrupt));
+            std::thread::spawn(move || rebuild_open_index(&parts, RebuildReason::Corrupt, None));
         wait_until("the rebuild to start", || {
             matches!(state.index_status().state, IndexState::Rebuilding { .. })
         });
@@ -8246,6 +8749,51 @@ mod tests {
         (state, dir)
     }
 
+    /// With the index full (#423): the file is written and the save answers success,
+    /// by either command, whether or not the writer takes the change.
+    #[test]
+    fn a_save_answers_for_the_file_while_the_index_writer_holds_a_batch() {
+        let (state, dir) = quiet_state("save-while-held");
+        let (faults, status) = {
+            let guard = state.open_lock();
+            let open = guard.as_ref().expect("a vault is open");
+            let slot = open.index_handle.lock().expect("slot");
+            let handle = slot.as_ref().expect("a handle");
+            (handle.fault_injector(), handle.writer_status())
+        };
+        let file = || std::fs::read_to_string(dir.join("10-projects/serat.md")).expect("read");
+        // SQLITE_FULL.
+        let indexer = Arc::clone(&state.open_lock().as_ref().expect("open").indexer);
+        let walked = indexer.walk_count();
+        faults.fail_every_commit_with(13);
+        save_serat(&state, "# Serat\n\nfirst\n");
+        wait_until("the batch to be held", || status.holding());
+        let before = state.save_path_outcomes();
+        let refused = status.refused_saves();
+
+        save_serat(&state, "# Serat\n\nby write_file\n");
+        assert_eq!(file(), "# Serat\n\nby write_file\n");
+        state
+            .save_patch(&patch_args(&state, "by save_patch "))
+            .expect("save");
+        assert!(file().starts_with("by save_patch "));
+
+        assert_eq!(status.refused_saves(), refused + 2);
+        let after = state.save_path_outcomes();
+        assert_eq!(after.writer_refused, before.writer_refused + 2);
+        assert_eq!(after.submitted, before.submitted);
+        assert_eq!(indexer.walk_count(), walked, "no walk while held");
+        faults.stop_failing();
+        wait_until("the batch to be stored", || !status.holding());
+        // One comparison makes up for what was refused.
+        wait_until("the comparison", || {
+            indexer.walk_count() > walked && !indexer.rescan_owed()
+        });
+        assert_eq!(indexer.walk_count(), walked + 1);
+        state.close_vault();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn save_serat(state: &AppState, text: &str) {
         let read = state
             .read_file(ReadFileArgs {
@@ -8973,6 +9521,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod health_tests;
 #[cfg(test)]
 mod hydrate_tests;
 #[cfg(test)]

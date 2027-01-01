@@ -1,5 +1,5 @@
 // A long drawn table draws only some of its rows (#458; editor.md, "Large tables"). jsdom lays nothing out: which
-// rows stand at a place, the held widths and the reader's place are in bench/editor-latency/tests/large-table.spec.ts.
+// rows stand at a place, the held widths and the reader's place are in bench/editor-latency/tests/follow-link.spec.ts.
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it } from "vitest";
 

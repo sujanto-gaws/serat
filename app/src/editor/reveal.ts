@@ -27,7 +27,9 @@
 
 import { syntaxTree } from "@codemirror/language";
 import type { EditorState, Range, Text } from "@codemirror/state";
-import { Decoration, ViewPlugin, WidgetType, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
+import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
+
+import { SafeWidget } from "@/editor/safeWidget";
 
 import { SERAT_REVEALABLE_NODE_TYPES } from "@/editor/mdExtensions";
 import { definitionsField, isLink } from "@/editor/linkDefinitions";
@@ -283,11 +285,14 @@ const numberDeco = Decoration.mark({ class: "serat-list-number" });
 const indentRawDeco = Decoration.mark({ class: "serat-indent-raw" });
 
 /** The glyph a bullet marker (`-`, `*`, `+`) renders as when its line is not revealed. */
-class BulletWidget extends WidgetType {
+class BulletWidget extends SafeWidget {
   eq(): boolean {
     return true;
   }
-  toDOM(): HTMLElement {
+  protected get asText(): string {
+    return "-";
+  }
+  protected draw(): HTMLElement {
     const span = document.createElement("span");
     span.className = "serat-bullet";
     span.setAttribute("aria-hidden", "true");

@@ -25,6 +25,57 @@ const CH_LBRACKET = 91; // '['
 const CH_CARET = 94; // '^'
 const CH_EQUALS = 61; // '='
 
+/**
+ * The limits past which a section (a paragraph, heading or table cell) is left as plain text in the editor (#398;
+ * NFR-REL-01, NFR-PRF-02; architecture.md §9.3). @lezer/markdown builds nested emphasis, links and images by
+ * recursion, and a few thousand levels overflow the stack; openers bound the depth. Closing marks cost it time
+ * that grows with their square. How deep a stack goes varies with the engine and what is on it already (Node
+ * failed from about 3,000 levels in one run and parsed 10,000 in another); the webviews are not measured.
+ */
+export const MAX_SECTION_OPENERS = 1000;
+export const MAX_SECTION_MARKS = 5000;
+
+/** A `[`, or a run that may open emphasis or strikethrough (one that a space follows cannot, nor `_` inside a
+ * word). A run is matched from its start only, else a long run that fails is tried again from each of its marks. */
+const OPENER = /\[|(?<!\*)\*+(?=[^\s*])|(?<![\p{L}\p{N}_])_+(?=[^\s_])|(?<!~)~~+(?=[^\s~])/gu;
+/** A complete `[[wikilink]]` or `[^footnote]`: the parsers below take it whole, so its brackets never nest. It is
+ * not one after a backslash, and `![^x]` is an image. */
+const WHOLE = /(?<!\\)\[\[([^[\]\n]+)\]\]|(?<![\\!])\[\^([^\s[\]]+)\]/g;
+/** A run of delimiters, opening or closing, or a `]`. */
+const MARK = /\*+|_+|~+|\]/g;
+
+/**
+ * What a section's `text` counts towards the two limits; a count is not taken further once it is over its limit.
+ * A whole link's brackets are one closing mark and no opener: what comes before may swallow its `[[`, and its `]]`
+ * then reaches the parser after all. The `.` left in front keeps a `_` or `*` beside it judged as it stands.
+ */
+export function countSection(text: string): { openers: number; marks: number } {
+  const rest = text.replace(WHOLE, ".$1$2]");
+  let openers = 0;
+  for (const [found] of rest.matchAll(OPENER)) {
+    openers += Math.ceil(found.length / 2); // two marks of a run make one level
+    if (openers > MAX_SECTION_OPENERS) break;
+  }
+  let marks = 0;
+  for (const _ of rest.matchAll(MARK)) if (++marks > MAX_SECTION_MARKS) break;
+  return { openers, marks };
+}
+
+function tooMuchToParse(text: string): boolean {
+  if (text.length <= MAX_SECTION_OPENERS) return false;
+  const { openers, marks } = countSection(text);
+  return openers > MAX_SECTION_OPENERS || marks > MAX_SECTION_MARKS;
+}
+
+/** Must run first: at the start of a section that is too deep it takes the whole of it, as text. */
+const depthGuard: InlineParser = {
+  name: "SeratDepthGuard",
+  before: "Escape",
+  parse(cx: InlineContext, _next: number, pos: number): number {
+    return pos === cx.offset && tooMuchToParse(cx.text) ? cx.end : -1;
+  },
+};
+
 /** `[[target]]` and `![[target]]` (FR-EDT-03: links and embeds). Runs before
  * the standard `Image`/`Link` parsers so `![[` is never mistaken for the
  * start of a Markdown image. */
@@ -174,7 +225,7 @@ export const seratInlineSyntax: MarkdownConfig = {
     { name: "SeratFootnoteRef", style: seratTags.footnoteRef },
   ],
   props: [styleTags({ "Link/URL Image/URL LinkReference/URL": tags.url, "*/URL": seratTags.bareUrl, "*/Autolink": seratTags.bareUrl })],
-  parseInline: [wikiLinkAndEmbed, highlight, blockRef, inlineField, footnoteRef],
+  parseInline: [depthGuard, wikiLinkAndEmbed, highlight, blockRef, inlineField, footnoteRef],
 };
 
 /** Node type names this module adds — used by `reveal.ts` to know which

@@ -12,6 +12,7 @@
     Serat could not read (*In the search panel*; #402, FR-NAV-02).
 -->
 <script setup lang="ts">
+import { BEHIND_IN_SEARCH } from "@/index/indexText";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { paneLine } from "@/index/indexText";
@@ -46,8 +47,10 @@ const props = withDefaults(
     indexState?: IndexState | null;
     /** `IndexStatus.unread_notes`; `null` = not counted. */
     unreadNotes?: number | null;
+    /** `IndexStatus.behind` is present (#423): results may miss some changes. */
+    behind?: boolean;
   }>(),
-  { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150, notLocal: null, indexState: null, unreadNotes: null },
+  { ipc: () => defaultPaneIpc, settleMs: 250, skeletonAfterMs: 150, notLocal: null, indexState: null, unreadNotes: null, behind: false },
 );
 
 const emit = defineEmits<{
@@ -426,6 +429,8 @@ defineExpose({ input, run, focus });
     </p>
     <p v-else-if="view.kind === 'error'" class="serat-search-note">Search could not be run.</p>
     <div v-else-if="view.kind === 'results'">
+      <!-- Not a live region: the strip speaks of it once. -->
+      <p v-if="behind" class="serat-search-note" data-testid="search-behind">{{ BEHIND_IN_SEARCH }}</p>
       <p v-if="hits.length === 0 && !refusalFromBackend" class="serat-search-note" data-testid="search-none">
         {{ noResultsMessage }}
       </p>

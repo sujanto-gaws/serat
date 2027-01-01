@@ -3,6 +3,10 @@
 // longest cells, and held until the editor's width changes. It has no scroll box of its own: the editor scrolls,
 // and a row's height is what it turns out to be. Nothing here runs on a keystroke elsewhere beyond one look at
 // where the table stands. Display only (C-03, C-04).
+//
+// The table never changes height inside CodeMirror's measure loop: after it has scrolled to a place, that loop
+// anchors by the position it started from, and a height that changes then is added to the scroll position. So
+// rows are drawn from a microtask or a frame, and CodeMirror is made to measure before and after.
 
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 
@@ -14,6 +18,8 @@ export const OVERSCAN = 6;
 const ROW_GUESS = 30;
 /** Rows of the longest cells that set the column widths. */
 const SIZERS = 3;
+/** Rows spread over the table whose heights are taken with the widths, so that its height is nearly right at once. */
+const SAMPLES = 12;
 
 export interface TableSource {
   rows: readonly (readonly string[])[];
@@ -28,6 +34,8 @@ export interface TableMemory {
   columns?: number[];
   width?: number;
   heights: Map<number, number>;
+  /** The height the whole table last had. */
+  total?: number;
 }
 
 /** About how much of a cell's source is shown: enough to pick the longest. */
@@ -71,6 +79,12 @@ const MAY_LINK = /\[|<|@|:\/\/|www\./;
 
 const live = new WeakMap<EditorView, Set<TableWindow>>();
 
+/** Has CodeMirror measure, and apply a scroll it still owes, now. `coordsAtPos` reads the layout, which does that. */
+function measureNow(view: EditorView): void {
+  view.requestMeasure();
+  view.coordsAtPos(view.viewport.from);
+}
+
 class TableWindow {
   private readonly built = new Map<number, HTMLTableRowElement>();
   private readonly spacers: HTMLTableRowElement[] = [];
@@ -78,6 +92,8 @@ class TableWindow {
   private readonly columns: number;
   private average = ROW_GUESS;
   private focused: number | null = null;
+  /** The row being read, drawn through an update whatever the estimates say, so that it can be held in place. */
+  private reading: number | null = null;
   private frame = 0;
   /** Where the table stood and what held the focus at the last draw: while neither moves, nothing is done. */
   private drawn = "";
@@ -89,12 +105,14 @@ class TableWindow {
     private readonly source: TableSource,
     private readonly memory: TableMemory,
   ) {
-    this.columns = table.tHead?.rows[0]?.cells.length ?? source.rows[0]?.length ?? 1;
+    // A row may have more cells than the header.
+    this.columns = source.rows.reduce((most, row) => Math.max(most, row.length), table.tHead?.rows[0]?.cells.length ?? 1);
     this.body = table.tBodies[0] ?? table.appendChild(document.createElement("tbody"));
     table.setAttribute("aria-rowcount", String(source.rows.length + 1));
     table.tHead?.rows[0]?.setAttribute("aria-rowindex", "1");
     this.retake();
     if (memory.columns) this.hold();
+    this.averageHeights();
     // Before it is in the document: the first rows, so that it is never empty.
     this.draw(0, Math.min(source.rows.length, 2 * OVERSCAN));
     view.scrollDOM.addEventListener("scroll", this.schedule, { passive: true });
@@ -107,7 +125,8 @@ class TableWindow {
     let all = live.get(view);
     if (!all) live.set(view, (all = new Set()));
     all.add(this);
-    this.measure();
+    // After what is drawing the widget is done, and before the frame is painted.
+    queueMicrotask(() => this.update());
   }
 
   destroy(): void {
@@ -127,9 +146,11 @@ class TableWindow {
     });
   };
 
-  /** With the editor's own measuring: after it has put the table in the document, before the frame is painted. */
-  measure(): void {
-    this.view.requestMeasure({ key: this, read: () => null, write: () => this.update() });
+  /** Widths and heights are taken again: a face has arrived. */
+  forget(): void {
+    this.memory.at = -1;
+    this.drawn = "";
+    this.schedule();
   }
 
   private readonly onFocus = (event: FocusEvent): void => {
@@ -140,6 +161,8 @@ class TableWindow {
   };
 
   private readonly onBlur = (event: FocusEvent): void => {
+    // The window losing the focus leaves the row's element the active one.
+    if ((this.table.getRootNode() as Document | ShadowRoot).activeElement === event.target) return;
     if (!this.table.contains(event.relatedTarget as Node | null)) this.focused = null;
   };
 
@@ -177,9 +200,10 @@ class TableWindow {
   /** The rows that stay whatever is in view: the one with the focus, and the nearest with a link on each side of
    * it, so that `Tab` from link to link goes on through the table. */
   private pinned(): number[] {
+    const reading = this.reading === null ? [] : [this.reading];
     const at = this.focused;
-    if (at === null) return [];
-    const rows = [at];
+    if (at === null) return reading;
+    const rows = [at, ...reading];
     for (const step of [-1, 1]) {
       for (let i = at + step; i >= 0 && i < this.source.rows.length; i += step) {
         if (!this.source.rows[i]!.some((cell) => MAY_LINK.test(cell)) || !this.row(i).querySelector("a")) continue;
@@ -227,12 +251,15 @@ class TableWindow {
         changed = true;
       }
     }
-    if (changed) {
-      let sum = 0;
-      for (const height of this.memory.heights.values()) sum += height;
-      this.average = sum / this.memory.heights.size;
-    }
+    if (changed) this.averageHeights();
     return changed;
+  }
+
+  private averageHeights(): void {
+    if (this.memory.heights.size === 0) return;
+    let sum = 0;
+    for (const height of this.memory.heights.values()) sum += height;
+    this.average = sum / this.memory.heights.size;
   }
 
   /** Widths are taken again when the editor's text is wider or narrower than when they were. */
@@ -261,13 +288,20 @@ class TableWindow {
     const sizing = longestRows(this.source.rows, this.columns).map((cells) => this.source.build(cells, this.table));
     this.body.replaceChildren(...sizing);
     const header = this.table.tHead?.rows[0] ?? sizing[0]!;
-    const columns = Array.from(header.cells, (cell) => cell.getBoundingClientRect().width);
+    const widest = header.cells.length < this.columns && sizing[0] ? sizing[0] : header;
+    const columns = Array.from(widest.cells, (cell) => cell.getBoundingClientRect().width);
     const width = this.table.getBoundingClientRect().width;
     this.body.replaceChildren();
     this.memory.columns = columns;
     this.memory.width = width;
     this.memory.at = this.view.contentDOM.clientWidth;
     this.hold();
+    const step = Math.max(1, Math.floor(this.source.rows.length / SAMPLES));
+    const samples: number[] = [];
+    for (let i = Math.floor(step / 2); i < this.source.rows.length; i += step) samples.push(i);
+    this.body.replaceChildren(...samples.map((i) => this.row(i)));
+    this.learn();
+    this.body.replaceChildren();
   }
 
   private update(): void {
@@ -277,54 +311,77 @@ class TableWindow {
     const top = Math.max(edge.top, 0);
     const bottom = Math.min(edge.bottom, window.innerHeight);
     const box = this.table.getBoundingClientRect();
-    const inView = box.bottom > top && box.top < bottom;
     const stands = `${box.top}|${top}|${bottom}|${this.view.contentDOM.clientWidth}|${this.focused}`;
     if (stands === this.drawn) return;
     const held = (this.table.getRootNode() as Document | ShadowRoot).activeElement as HTMLElement | null;
+    const laidOut = box.width > 0;
+    // A scroll CodeMirror still owes is applied first: it is not a move to undo below.
+    if (laidOut) measureNow(this.view);
+    if (this.frame < 0 || !this.table.isConnected) return;
 
-    // The place being read: the first row wholly in view, else what follows the table, if that is in view.
-    let anchor: HTMLTableRowElement | null = null;
-    let was = box.bottom;
-    for (const row of Array.from(this.body.rows)) {
-      if (!row.hasAttribute("aria-rowindex")) continue;
-      const at = row.getBoundingClientRect().top;
-      if (at >= top && at < bottom) {
-        anchor = row;
-        was = at;
-        break;
+    let resized = false;
+    // A correction can move other rows into view: look again until the rows drawn are the ones that stand there.
+    let range = "";
+    for (let pass = 0; pass < 4; pass += 1) {
+      const now = this.table.getBoundingClientRect();
+      // The place being read: the first row wholly in view, else what follows the table, if that is in view.
+      let anchor: HTMLTableRowElement | null = null;
+      let was = now.bottom;
+      for (const row of Array.from(this.body.rows)) {
+        if (!row.hasAttribute("aria-rowindex")) continue;
+        const at = row.getBoundingClientRect().top;
+        if (at >= top && at < bottom) {
+          anchor = row;
+          was = at;
+          break;
+        }
+      }
+      this.reading = anchor ? Number(anchor.getAttribute("aria-rowindex")) - 2 : null;
+      // Sizing takes the rows out: the box holds the room meanwhile, or the browser would pull the view up.
+      const box = this.table.parentElement!;
+      if (pass === 0) {
+        box.style.minHeight = `${box.getBoundingClientRect().height}px`;
+        this.retake();
+        resized = !this.memory.columns;
+        if (resized) {
+          const focused = this.focused; // the rows go out for a moment, and the focus with them
+          this.size();
+          this.focused = focused;
+        }
+      }
+      const start = this.body.getBoundingClientRect().top;
+      const [from, to] = rowsBetween(this.source.rows.length, this.height, top - start, bottom - start);
+      const same = range === `${from}:${to}`;
+      if (!same) {
+        range = `${from}:${to}`;
+        this.draw(from, to);
+        if (this.learn()) this.draw(from, to);
+      }
+      box.style.minHeight = "";
+      if (same || !laidOut) break;
+      // CodeMirror takes up the new height, and moves the view itself where its own place is below the table.
+      measureNow(this.view);
+      if (this.frame < 0 || !this.table.isConnected) return;
+      // What it left is corrected here: a change above the place being read, within the table. A table that
+      // starts in view has nothing above it to correct.
+      const after = this.table.getBoundingClientRect();
+      if (now.bottom > top && now.top < top && (anchor?.isConnected || (!anchor && now.bottom < bottom))) {
+        const is = anchor ? anchor.getBoundingClientRect().top : after.bottom;
+        if (Math.abs(is - was) >= 0.5) {
+          scroller.scrollTop += is - was;
+          measureNow(this.view);
+          if (this.frame < 0 || !this.table.isConnected) return;
+        }
       }
     }
 
-    this.retake();
-    const resized = !this.memory.columns;
-    if (resized) this.size();
-
-    const before = this.table.offsetHeight;
-    // After a jump there is no place to keep, and corrected estimates can put other rows in view: look again.
-    let range = "";
-    for (let pass = 0; pass < 3; pass += 1) {
-      const start = this.body.getBoundingClientRect().top;
-      const [from, to] = rowsBetween(this.source.rows.length, this.height, top - start, bottom - start);
-      if (range === `${from}:${to}`) break;
-      range = `${from}:${to}`;
-      this.draw(from, to);
-      if (this.learn()) this.draw(from, to);
-      if (anchor) break;
-    }
-
-    // An estimate corrected above that place is taken up by the scroll position, in this frame. A table wholly
-    // above the view is the editor's own to allow for.
-    // A table that starts in view has nothing above it to correct.
-    if (inView && box.top < top && (anchor?.isConnected || (!anchor && box.bottom < bottom))) {
-      const now = anchor ? anchor.getBoundingClientRect().top : this.table.getBoundingClientRect().bottom;
-      if (Math.abs(now - was) >= 0.5) scroller.scrollTop += now - was;
-    }
+    this.reading = null;
     // Sizing takes every row out for a moment.
     if (resized && held && this.table.contains(held)) held.focus({ preventScroll: true });
     const after = this.table.getBoundingClientRect();
+    this.memory.total = this.table.offsetHeight || undefined;
     // Not yet sized (not laid out) is not a place to keep.
     this.drawn = this.memory.columns ? `${after.top}|${top}|${bottom}|${this.view.contentDOM.clientWidth}|${this.focused}` : "";
-    if (resized || this.table.offsetHeight !== before) this.view.requestMeasure();
   }
 }
 
@@ -332,6 +389,11 @@ const windows = new WeakMap<HTMLElement, TableWindow>();
 
 export function windowTable(view: EditorView, table: HTMLTableElement, source: TableSource, memory: TableMemory): void {
   windows.set(table, new TableWindow(view, table, source, memory));
+}
+
+/** Every long table takes its widths and row heights again. */
+export function retakeTables(view: EditorView): void {
+  for (const table of live.get(view) ?? []) table.forget();
 }
 
 export function releaseTable(table: HTMLElement): void {

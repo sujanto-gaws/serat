@@ -143,8 +143,10 @@ watch(
   () => {
     if (!firstScreenMarked && model.rootListed) {
       firstScreenMarked = true;
+      const rootAppliedMs = performance.now(); // `root_applied` (task #219): the rows are in the page
       afterPaint(() => {
-        void props.ipc.markTree({ mark: "first_screen", entries_in_model: model.fileCount }).catch(() => undefined);
+        const args = { mark: "first_screen" as const, entries_in_model: model.fileCount, root_applied_ms: rootAppliedMs };
+        void props.ipc.markTree({ ...args, sent_ms: performance.now() }).catch(() => undefined);
       });
     }
     if (!completeMarked && model.complete) {

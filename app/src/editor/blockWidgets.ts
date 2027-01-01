@@ -31,7 +31,9 @@
 
 import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import { EditorState, Facet, MapMode, Prec, RangeSetBuilder, StateEffect, StateField, Text, type Extension, type Transaction } from "@codemirror/state";
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+
+import { SafeWidget } from "@/editor/safeWidget";
 import type { SyntaxNode } from "@lezer/common";
 
 import { assetUrl, isImageTarget } from "@/editor/assetUrl";
@@ -125,7 +127,7 @@ export function readTableModel(doc: Text, tableNode: SyntaxNode): TableModel {
 // Widgets
 // ---------------------------------------------------------------------------
 
-class TableWidget extends WidgetType {
+class TableWidget extends SafeWidget {
   /** The labels in the cells that the note defines. */
   private readonly defined: ReadonlySet<string>;
   /** A windowed table's column widths and measured row heights. */
@@ -134,6 +136,7 @@ class TableWidget extends WidgetType {
   constructor(
     private readonly model: TableModel,
     definitions: ReadonlyMap<string, number>,
+    private readonly source: string,
   ) {
     super();
     this.defined = definedIn([...model.header, ...model.rows.flat()], definitions);
@@ -149,7 +152,7 @@ class TableWidget extends WidgetType {
   }
 
   get estimatedHeight(): number {
-    return this.windowed ? (this.model.rows.length + 1) * 30 : -1;
+    return this.windowed ? (this.memory.total ?? (this.model.rows.length + 1) * 30) : -1;
   }
 
   private row(tag: "th" | "td", cells: readonly string[], view: EditorView | undefined, root: HTMLElement): HTMLTableRowElement {
@@ -162,7 +165,11 @@ class TableWidget extends WidgetType {
     return tr;
   }
 
-  toDOM(view?: EditorView): HTMLElement {
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(view?: EditorView): HTMLElement {
     const table = document.createElement("table");
     table.className = "serat-table-widget";
     if (this.model.header.length > 0) {
@@ -172,15 +179,21 @@ class TableWidget extends WidgetType {
     }
     const tbody = table.appendChild(document.createElement("tbody"));
     if (view && this.windowed) {
+      // The box keeps the held widths from setting the editor's narrowest width (`contain`, in the theme).
+      const box = document.createElement("div");
+      box.className = "serat-table-window";
+      box.appendChild(table);
       windowTable(view, table, { rows: this.model.rows, build: (cells, root) => this.row("td", cells, view, root) }, this.memory);
+      return box;
     } else {
       for (const row of this.model.rows) tbody.appendChild(this.row("td", row, view, table));
     }
     return table;
   }
 
-  destroy(dom: HTMLElement): void {
-    releaseTable(dom);
+  protected override release(dom: HTMLElement): void {
+    const table = dom.querySelector?.<HTMLElement>(":scope > table") ?? dom;
+    releaseTable(table);
   }
 
   ignoreEvent(event: Event): boolean {
@@ -201,7 +214,7 @@ function keep(embed: MountedEmbed): HTMLElement {
   return embed.dom;
 }
 
-function release(dom: HTMLElement): void {
+function unmount(dom: HTMLElement): void {
   mounted.get(dom)?.destroy();
   mounted.delete(dom);
 }
@@ -213,7 +226,7 @@ function onButton(event: Event): boolean {
 
 /** A `![[note]]` or non-image binary whose file is online only. While it is local there is no widget, so the
  * source shows as before. */
-class FileEmbedWidget extends WidgetType {
+class FileEmbedWidget extends SafeWidget {
   constructor(
     private readonly host: EmbedHost,
     private readonly path: string,
@@ -227,7 +240,11 @@ class FileEmbedWidget extends WidgetType {
     return this.path === other.path && this.label === other.label && this.source === other.source;
   }
 
-  toDOM(): HTMLElement {
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(): HTMLElement {
     const kind = this.path.toLowerCase().endsWith(".pdf") ? "pdf" : "file";
     return keep(
       mountEmbed(
@@ -237,8 +254,8 @@ class FileEmbedWidget extends WidgetType {
     );
   }
 
-  destroy(dom: HTMLElement): void {
-    release(dom);
+  protected override release(dom: HTMLElement): void {
+    unmount(dom);
   }
 
   ignoreEvent(event: Event): boolean {
@@ -250,12 +267,13 @@ class FileEmbedWidget extends WidgetType {
  * `<img src=serat-asset…>` (platform-aware URL, ADR-0017); with none (not
  * resolved yet, or the scheme handler is not there) or when the image fails
  * to load, it renders a labelled placeholder, never a broken image. */
-class ImageEmbedWidget extends WidgetType {
+class ImageEmbedWidget extends SafeWidget {
   constructor(
     private readonly label: string,
     private readonly resolvedPath: string | null,
     private readonly widthAttr: string | null,
-    private readonly host: EmbedHost | null = null,
+    private readonly host: EmbedHost | null,
+    private readonly source: string,
   ) {
     super();
   }
@@ -270,7 +288,11 @@ class ImageEmbedWidget extends WidgetType {
     return imageNotLoaded(this.label);
   }
 
-  toDOM(): HTMLElement {
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(): HTMLElement {
     // components.md §4's rule, restated once and enforced everywhere: "a
     // plain <img src='serat-asset://…'>, and nothing else". Never
     // <object>/<iframe>/inline SVG/v-html.
@@ -293,8 +315,8 @@ class ImageEmbedWidget extends WidgetType {
     return img;
   }
 
-  destroy(dom: HTMLElement): void {
-    release(dom);
+  protected override release(dom: HTMLElement): void {
+    unmount(dom);
   }
 
   ignoreEvent(event: Event): boolean {
@@ -376,7 +398,7 @@ function appendLines(body: HTMLElement, lines: string[], view: EditorView | unde
   if (text !== "") appendInline(body, text, view, root, { defined });
 }
 
-class CalloutWidget extends WidgetType {
+class CalloutWidget extends SafeWidget {
   /** Foldable = has a `-`/`+` marker AND a non-empty body (editor.md). */
   private readonly lines: number;
   private readonly foldable: boolean;
@@ -390,8 +412,9 @@ class CalloutWidget extends WidgetType {
     private readonly fold: CalloutFold | null,
     /** The block start at build time: only seeds a stable DOM id (not part of `eq`). */
     private readonly from: number = 0,
-    private readonly queries: CalloutQueries | null = null,
-    definitions: ReadonlyMap<string, number> = new Map(),
+    private readonly queries: CalloutQueries | null,
+    definitions: ReadonlyMap<string, number>,
+    private readonly source: string,
   ) {
     super();
     this.defined = definedIn([header.title, bodyText], definitions);
@@ -441,7 +464,7 @@ class CalloutWidget extends WidgetType {
     );
   }
 
-  destroy(dom: HTMLElement): void {
+  protected override release(dom: HTMLElement): void {
     for (const [widget, root] of calloutBlocks.get(dom) ?? []) widget.destroy(root);
     calloutBlocks.delete(dom);
   }
@@ -460,7 +483,11 @@ class CalloutWidget extends WidgetType {
     if (count) count.hidden = !collapsed;
   }
 
-  toDOM(view?: EditorView): HTMLElement {
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(view?: EditorView): HTMLElement {
     const container = document.createElement("div");
     container.className = `serat-callout serat-callout-${this.header.type}`;
     container.setAttribute("data-callout", this.header.type);
@@ -549,7 +576,7 @@ class CalloutWidget extends WidgetType {
     return container;
   }
 
-  updateDOM(dom: HTMLElement, view?: EditorView): boolean {
+  protected override redraw(dom: HTMLElement, view?: EditorView): boolean {
     if (dom.getAttribute("data-sig") !== this.signature()) return false;
     this.applyFold(dom, view);
     return true;
@@ -616,7 +643,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     return {
       from: node.from,
       to: node.to,
-      decoration: Decoration.replace({ widget: new TableWidget(model, definitionsOf(state)), block: true }),
+      decoration: Decoration.replace({ widget: new TableWidget(model, definitionsOf(state), doc.sliceString(node.from, node.to)), block: true }),
     };
   }
   if (node.type.name === "SeratEmbed") {
@@ -645,7 +672,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
       from: node.from,
       to: node.to,
       decoration: Decoration.replace({
-        widget: new ImageEmbedWidget(link.note || link.target, resolvedPath, width, host),
+        widget: new ImageEmbedWidget(link.note || link.target, resolvedPath, width, host, doc.sliceString(node.from, node.to)),
       }),
     };
   }
@@ -675,7 +702,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     return {
       from: node.from,
       to: node.to,
-      decoration: Decoration.replace({ widget: new CalloutWidget(header, body, fold, node.from, queries, definitionsOf(state)), block: true }),
+      decoration: Decoration.replace({ widget: new CalloutWidget(header, body, fold, node.from, queries, definitionsOf(state), source), block: true }),
     };
   }
   if (node.type.name === "FencedCode") {
@@ -723,7 +750,13 @@ function decorationsInRange(state: EditorState, from: number, to: number, select
           return; // any touched line reveals the whole construct's source
         }
       }
-      const built = decorationForNode(state, node.node);
+      let built: BlockDecoration | null = null;
+      try {
+        built = decorationForNode(state, node.node);
+      } catch (error) {
+        // The block stays as its source. A throw here would end the transaction, and the key in it (#398).
+        console.warn("A block could not be drawn; its source is shown.", error);
+      }
       if (built) {
         results.push(built);
         return false; // do not also decorate nested nodes (e.g. a table's own cells)
@@ -1106,6 +1139,7 @@ const widgetTheme = EditorView.baseTheme({
     textAlign: "left",
   },
   ".serat-table-widget th": { fontWeight: "600" },
+  ".serat-table-window": { contain: "inline-size" },
   // A windowed table: its columns are held, so a longer word breaks inside its own (`tableWindow.ts`).
   ".serat-table-widget[aria-rowcount] :is(th, td)": { overflowWrap: "anywhere" },
   ".serat-table-widget .serat-table-spacer > td": { padding: "0", border: "0" },

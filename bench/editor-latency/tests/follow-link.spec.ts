@@ -34,18 +34,38 @@ function mock(files: Record<string, string>): void {
   w.__SERAT_BOOT__ = { vault: "/demo", vault_id: "v1", open: "Home.md", settings_problems: [] };
   w.__opened = [];
   let id = 0;
+  const callbacks: Record<number, (event: unknown) => void> = {};
+  const listeners: Record<string, number[]> = {};
+  w.__emit = (event: string, payload: unknown) => (listeners[event] ?? []).forEach((n) => callbacks[n]({ event, id: 0, payload }));
+  // The split preview (FR-EDT-10), with notes of the test's own (#452).
+  const split = JSON.parse(sessionStorage.getItem("split") ?? "null") as Record<string, string> | null;
+  // As `split` without the split preview: notes of the test's own in the live view.
+  Object.assign(files, split, JSON.parse(sessionStorage.getItem("notes") ?? "null") as Record<string, string> | null);
   w.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
-    transformCallback: () => ++id,
+    transformCallback: (callback: (event: unknown) => void) => {
+      callbacks[++id] = callback;
+      return id;
+    },
     unregisterCallback() {},
     convertFileSrc: (file: string) => file,
     invoke: async (command: string, raw: any) => {
       const args = raw?.args ?? raw;
-      if (command === "plugin:event|listen") return ++id;
+      if (command === "plugin:event|listen") {
+        (listeners[args.event] ??= []).push(args.handler);
+        return ++id;
+      }
+      if (split && command === "get_ui_settings") return { live_preview: false, keybindings: [] };
+      if (command === "asset_info") return { path: args.path, mime: "image/png", bytes: 5, viewable: true, sidecar_path: null, local: true };
       if (command === "read_file") return { path: args.path, text: files[args.path], hash: `h${args.path}` };
       if (command === "resolve_links") {
         return args.targets.map((target: string) => {
           const note = target.split(/[#^]/)[0];
+          // Pictures are found once the index is ready; `late.png` stands for a file it has not seen yet.
+          if (note.endsWith(".png")) {
+            const known = note !== "late.png" || w.__indexed;
+            return { target, path: known ? `pics/${note}` : null, subpath_found: null, via: known ? "index" : "tree" };
+          }
           const to = note === "" ? args.source_path : files[`${note}.md`] !== undefined ? `${note}.md` : null;
           return { target, path: to, subpath_found: /[#^]/.test(target) && to ? true : null, via: "index" };
         });
@@ -390,13 +410,77 @@ test.describe("large tables", () => {
     await expect((await show(page, 101)).locator(".serat-table-spacer")).not.toHaveCount(0);
   });
 
-  test("the columns are taken again when the editor's width changes, and then held", async ({ page }) => {
+  test("the columns are taken again when the editor's width changes, and the editor narrows with the window", async ({ page }) => {
     await show(page, 500);
-    const wide = (await scroll(page, 0)).after.columns;
-    await page.setViewportSize({ width: 700, height: 700 });
-    await expect.poll(async () => (await scroll(page, 0)).after.columns).not.toBe(wide);
-    const narrow = (await scroll(page, 0)).after.columns;
-    for (const by of [400, 4000, 400]) expect((await scroll(page, by)).after.columns).toBe(narrow);
+    // Widths only: a column's place moves with the side panels whether or not it was taken again.
+    const widths = () =>
+      page.evaluate(() => {
+        const root = document.querySelector(".cm-editor-host")!.shadowRoot!;
+        const columns = [...root.querySelectorAll("table.serat-table-widget thead th")].map((th) => Math.round(th.getBoundingClientRect().width));
+        return { columns: columns.join(" "), sum: columns.reduce((a, b) => a + b, 0), text: root.querySelector(".cm-content")!.clientWidth };
+      });
+    const wide = await widths();
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await expect.poll(async () => (await widths()).columns).not.toBe(wide.columns);
+    const narrow = await widths();
+    expect(narrow.text).toBeLessThan(wide.text - 100);
+    expect(narrow.sum).toBeLessThanOrEqual(narrow.text);
+    for (const by of [400, 4000, 400]) {
+      await scroll(page, by);
+      expect((await widths()).columns).toBe(narrow.columns);
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expect.poll(async () => (await widths()).columns).toBe(wide.columns);
+  });
+
+  /** The view's position, the drawn rows standing in it, and where the text `line` stands. */
+  const place = (page: Page, line: string) =>
+    page.evaluate((line) => {
+      const root = document.querySelector(".cm-editor-host")!.shadowRoot!;
+      const scroller = root.querySelector(".cm-scroller")!;
+      const edge = scroller.getBoundingClientRect();
+      const inView = (el: Element) => el.getBoundingClientRect().bottom > edge.top && el.getBoundingClientRect().top < edge.bottom;
+      const rows = [...root.querySelectorAll("table.serat-table-widget tbody tr[aria-rowindex]")].filter(inView).map((tr) => Number(tr.getAttribute("aria-rowindex")));
+      const spacers = [...root.querySelectorAll(".serat-table-spacer")].filter(inView).length;
+      const at = [...root.querySelectorAll(".cm-line")].find((l) => l.textContent === line);
+      return { top: scroller.scrollTop, rows, spacers, line: !!at && inView(at) };
+    }, line);
+
+  /** The view stays as `wanted` says once it has: a correction that came later would move it away. */
+  async function settles(page: Page, line: string, wanted: (p: Awaited<ReturnType<typeof place>>) => boolean) {
+    await expect.poll(async () => wanted(await place(page, line))).toBe(true);
+    await page.waitForTimeout(500);
+    expect(wanted(await place(page, line)), JSON.stringify(await place(page, line))).toBe(true);
+  }
+
+  const atTop = (p: { top: number; rows: number[]; spacers: number }) => p.top === 0 && p.rows[0] === 2 && p.spacers === 0;
+
+  test("Ctrl+End then Ctrl+Home stands at the top, and so does an undo made from far down", async ({ page }) => {
+    await show(page, 500);
+    await page.locator(".cm-line", { hasText: "above" }).click();
+    for (let i = 0; i < 2; i += 1) {
+      await page.keyboard.press("Control+End");
+      await settles(page, "after 39", (p) => p.line);
+      await page.keyboard.press("Control+Home");
+      await settles(page, "above", atTop);
+    }
+    await page.keyboard.type("new ");
+    await scroll(page, 9000);
+    await page.keyboard.press("Control+z");
+    await settles(page, "above", atTop);
+  });
+
+  test("a caret moved to just below the table is shown with the rows above it, none left blank", async ({ page }) => {
+    await show(page, 500);
+    await page.locator(".cm-line", { hasText: "above" }).click();
+    await page.evaluate(() => {
+      const view = (document.querySelector(".cm-editor-host")!.shadowRoot!.querySelector(".cm-content") as any).cmTile.root.view;
+      view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf("below") + 5 }, scrollIntoView: true });
+    });
+    const shown = (p: Awaited<ReturnType<typeof place>>) => p.line && p.rows.includes(501) && p.spacers === 0;
+    await settles(page, "below", (p) => p.line && shown(p));
+    await page.keyboard.type("x");
+    await settles(page, "belowx", shown);
   });
 
   test("the row with the focus stays drawn, and Tab goes on through the table", async ({ page }) => {
@@ -424,4 +508,94 @@ test.describe("large tables", () => {
     expect(await page.evaluate(() => (window as any).__changes)).toBe(0);
     await expect(table.locator("tbody tr[aria-rowindex]").first()).toBeAttached();
   });
+});
+
+// Task #452 (FR-EDT-10, FR-EDT-03, FR-NAV-04): pictures in the split preview. jsdom loads and scrolls nothing.
+test.describe("pictures in the split preview", () => {
+  const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="300"/>';
+
+  async function openSplit(page: Page, notes: Record<string, string>): Promise<Locator> {
+    // The asset scheme is the app's own: here it is answered late, by the test.
+    await page.addInitScript(() => {
+      const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")!;
+      Object.defineProperty(HTMLImageElement.prototype, "src", {
+        ...src,
+        set(value: string) {
+          src.set!.call(this, value.replace("serat-asset://localhost/", "/asset/"));
+        },
+      });
+    });
+    await page.route(`${ORIGIN}/asset/**`, async (route) => {
+      await new Promise((r) => setTimeout(r, 700));
+      await route.fulfill({ contentType: "image/svg+xml", body: SVG });
+    });
+    await page.evaluate((files) => sessionStorage.setItem("split", JSON.stringify(files)), notes);
+    await page.reload();
+    const pane = page.locator(".serat-preview");
+    await expect(pane.locator("a").first()).toBeVisible();
+    return pane;
+  }
+
+  test("a heading stays in view when pictures above it arrive, without scroll anchoring", async ({ page }) => {
+    const pane = await openSplit(page, {
+      "Home.md": "# Home\n\nto [[Pictures#Risks]]\n",
+      "Pictures.md": `# Pictures\n\n![[a.png]]\n\n![[b.png]]\n\n![[c.png]]\n\n## Risks\n\n${"text\n\n".repeat(40)}`,
+    });
+    await pane.evaluate((el) => ((el as HTMLElement).style.overflowAnchor = "none")); // WebKit has none
+    await pane.locator("a", { hasText: "Pictures#Risks" }).click();
+    await expect.poll(() => pane.locator("img").evaluateAll((all) => all.filter((i) => (i as HTMLImageElement).complete && i.clientHeight === 300).length)).toBe(3);
+    await expect(pane.locator("h2", { hasText: "Risks" })).toBeInViewport();
+    // Once the person has scrolled, nothing moves the pane back.
+    await pane.hover();
+    await page.mouse.wheel(0, -2000);
+    await expect.poll(() => pane.evaluate((el) => el.scrollTop)).toBe(0);
+    await pane.locator("img").first().evaluate((img) => img.dispatchEvent(new Event("load")));
+    await page.waitForTimeout(100);
+    expect(await pane.evaluate((el) => el.scrollTop)).toBe(0);
+  });
+
+  test("a picture the index did not know yet is drawn after the index changes, with no edit", async ({ page }) => {
+    const pane = await openSplit(page, { "Home.md": "# Home\n\n[[Target]] ![[late.png]]\n" });
+    await page.waitForTimeout(300);
+    await expect(pane).toContainText("late.png");
+    await expect(pane).not.toContainText("not loaded");
+    await expect(pane.locator("img")).toHaveCount(0);
+    await page.evaluate(() => {
+      (window as any).__indexed = true;
+      (window as any).__emit("index://changed", { vault_id: "v1", seq: 1 });
+    });
+    await expect(pane.locator("img")).toHaveAttribute("src", "/asset/pics/late.png");
+  });
+
+  // A later opening with nothing changed announces only that the index is ready: no `index://changed` follows.
+  for (const view of ["split preview", "live view"] as const) {
+    test(`the index becoming ready draws a picture it did not know, in the ${view}`, async ({ page }) => {
+      const files = { "Home.md": "# Home\n\n[[Target]] ![[late.png]]\n\nlast\n" };
+      let pane = page.locator(".cm-content");
+      if (view === "split preview") pane = await openSplit(page, files);
+      else {
+        await page.route(`${ORIGIN}/asset/**`, (route) => route.fulfill({ contentType: "image/svg+xml", body: SVG }));
+        await page.addInitScript(() => {
+          const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")!;
+          Object.defineProperty(HTMLImageElement.prototype, "src", {
+            ...src,
+            set(value: string) {
+              src.set!.call(this, value.replace("serat-asset://localhost/", "/asset/"));
+            },
+          });
+        });
+        await page.evaluate((notes) => sessionStorage.setItem("notes", JSON.stringify(notes)), files);
+        await page.reload();
+      }
+      await expect(pane).toContainText(view === "live view" ? "image not loaded" : "late.png");
+      await expect(pane.locator("img:not(.cm-widgetBuffer)")).toHaveCount(0);
+      // Past the start's own redraws, which would ask again by themselves and hide a missing refresh.
+      await page.waitForTimeout(1500);
+      await page.evaluate(() => {
+        (window as any).__indexed = true;
+        (window as any).__emit("index://status", { vault_id: "v1", state: { kind: "ready", note_count: 2 } });
+      });
+      await expect(pane.locator("img:not(.cm-widgetBuffer)")).toHaveAttribute("src", "/asset/pics/late.png");
+    });
+  }
 });

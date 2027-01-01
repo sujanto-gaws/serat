@@ -13,7 +13,6 @@ use serat_core::{
     NoteKind, NoteMeta, VaultPath,
 };
 use serat_index::external::Reconciler;
-use serat_index::extraction::MAX_ATTEMPTS;
 use serat_index::{ExtractionQueue, IndexHandle, QueueOptions, rebuild, schema};
 use support::{DiskVault, LineParser};
 
@@ -425,24 +424,18 @@ fn extract_state(index: &std::path::Path) -> String {
         .expect("state")
 }
 
-/// More tries than an asset is given, each of them behind the batch.
-fn wait_past_the_attempts(extractor: &HeldExtractor) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while extractor.calls.load(Ordering::SeqCst) < 2 * MAX_ATTEMPTS as usize {
-        let calls = extractor.calls.load(Ordering::SeqCst);
-        assert!(Instant::now() < deadline, "given up after {calls} tries");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// A batch the writer cannot commit is no attempt on a file waiting behind it (#430).
+/// A batch the writer cannot commit is no attempt on a file waiting behind it (#430),
+/// and while it is held nothing is asked of the extractor (#423, TC-218).
 #[test]
-fn a_lock_that_outlasts_the_attempts_leaves_the_asset_to_be_extracted() {
+fn a_held_batch_asks_nothing_more_of_the_extractor_and_uses_up_no_attempts() {
     let extractor = Arc::new(HeldExtractor::default());
     let (submitted, queue) =
         removal_submitted_with_an_extraction_in_flight(&extractor, Duration::from_millis(5));
     extractor.answer();
-    wait_past_the_attempts(&extractor);
+    // Past the batch's first try, and time for many more of the queue's.
+    std::thread::sleep(PAST_THE_BUSY_TIMEOUT + Duration::from_secs(1));
+    assert!(submitted.handle.writer().holding());
+    assert_eq!(extractor.calls.load(Ordering::SeqCst), 1);
     assert_eq!(extract_state(&submitted.index), "pending");
     submitted.release.send(()).expect("release");
     submitted.holder.join().expect("holder");
@@ -455,6 +448,7 @@ fn a_lock_that_outlasts_the_attempts_leaves_the_asset_to_be_extracted() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    assert!(!submitted.handle.writer().holding());
     drop(queue);
     drop(submitted.handle);
 }

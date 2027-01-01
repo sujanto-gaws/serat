@@ -47,3 +47,18 @@ describe("definition lines", () => {
     expect([...definedIn(["x [A  B][] [d]", "no brackets", "[[C]]"], counts)]).toEqual(["a b", "c"]);
   });
 });
+
+describe("the labels a widget names", () => {
+  const counts = new Map([["a", 1]]);
+
+  it("are read past escaped marks", () => {
+    expect([...definedIn(["\\[x] [a] \\[a\\] \\\\[a]"], counts)]).toEqual(["a"]);
+    expect([...definedIn(["\\[a]"], counts)]).toEqual([]);
+  });
+
+  it("a long run of escaped brackets is read at once", () => {
+    const before = performance.now();
+    expect(definedIn(["\\[".repeat(100_000)], counts).size).toBe(0);
+    expect(performance.now() - before).toBeLessThan(1000);
+  });
+});
