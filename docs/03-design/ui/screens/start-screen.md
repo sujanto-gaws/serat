@@ -49,7 +49,7 @@ Serves: NFR-PRF-01, NFR-USE-02, FR-VLT-01, US-01; ADR-0014. **Not built.** When 
 | `opened` otherwise | The tree and the note appear, and focus is not moved: an open palette, panel or dialog stays as it is. Focus that was on a button of this screen goes to the file tree, never into the note, so that a second `Enter` writes nothing. A note already in the editor stays |
 | `left` | The screen of *The last vault was not opened*, with its words: only the remembered folder can be left |
 | `failed` | The failed screen, below |
-| `overtaken`, or the command fails | Nothing of the launch is shown. The page shows the vault that is open, or, if the other open failed too, `No vault open` |
+| `overtaken`, `opened` for a vault that is not the page's, or the command fails | Nothing of the launch is shown. The page shows the vault that is open. If there is none, because the other open failed or has not finished, the plain screen stands, `No vault open` with `Open vault…`, until an `index://status` with an id leads the page to the vault. That replaces the screen as for `opened` above, without moving focus except off the button |
 
 **The failed screen** takes the items of the opening screen:
 
@@ -67,4 +67,4 @@ There is no `Try again`: its command opens the remembered vault, which a `--vaul
 
 **An answer within the first second** finds no opening screen. The `left` or failed screen then stands at once, as at an ordinary launch: focus starts on `Try again`, or on `Open vault…` where there is none, and no place is kept empty.
 
-**What the page is given** is `BootInfo::opening`, the path, and `launch_result()`. A reload asks again and is answered as things then stand. Once any vault has been open in the window, `opening` is ignored, as `vault_left` is.
+**What the page is given** is `BootInfo::opening`, the path, and `launch_result()`. Every load that has `opening` asks, after a reload too, and is answered as things then stand. The note in `sessionStorage` that a vault has been open does not count for `opening`, only for `vault_left`: an `opening` that is out of date is answered with `overtaken`.
