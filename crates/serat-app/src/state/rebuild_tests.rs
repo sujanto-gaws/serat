@@ -95,11 +95,10 @@ impl IndexOpen for Watched {
     }
 }
 
-fn opened_again_during_a_rebuild(name: &str, before: impl FnOnce(&Path)) {
-    let (state, dir) = opened(name);
-    // The second opening is a switch: it closes only for an editor that says "saved" (#390).
-    let state = Arc::new(state);
-    let editor = Arc::downgrade(&state);
+/// An editor that says "saved" to every request: a second opening is a switch, which
+/// closes the vault only for that (#390).
+pub(super) fn saving_editor(state: &Arc<AppState>) {
+    let editor = Arc::downgrade(state);
     state.events.install_closing(move |c| {
         editor.upgrade().expect("state").flush_ack(&FlushAckArgs {
             vault_id: c.vault_id.clone(),
@@ -108,6 +107,12 @@ fn opened_again_during_a_rebuild(name: &str, before: impl FnOnce(&Path)) {
         });
         true
     });
+}
+
+fn opened_again_during_a_rebuild(name: &str, before: impl FnOnce(&Path)) {
+    let (state, dir) = opened(name);
+    let state = Arc::new(state);
+    saving_editor(&state);
     let held = hold();
     let mut parts = state.rebuild_parts().expect("open");
     parts.hooks.taken = Some(held.hook);
@@ -230,6 +235,8 @@ fn a_rebuild_for_a_vault_that_has_just_closed_only_closes_the_index() {
 #[test]
 fn a_vault_opened_again_while_a_rebuild_waits_for_a_held_batch_does_not_wait() {
     let (state, dir) = opened("held-wait");
+    let state = Arc::new(state);
+    saving_editor(&state);
     let db = serat_index::index_path(&super::index_dir_for(
         &std::fs::canonicalize(&*dir).expect("root"),
     ));
