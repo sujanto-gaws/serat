@@ -44,3 +44,11 @@
   min-height: 24px;
   cursor: pointer;
 }
+
+/* An image in split preview stands in its line, as in the editor (#452). */
+.serat-preview img.serat-embed-widget {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}

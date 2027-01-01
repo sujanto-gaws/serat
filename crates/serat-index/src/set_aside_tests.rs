@@ -394,6 +394,8 @@ fn where_the_row_by_name_fails_too_nothing_is_marked_closed() {
     f.compare(Some(from + 500_000));
     assert_eq!(f.row("a.md"), Some(old.clone()));
     assert!(f.unstored(), "the note is in no list");
+    let unread = "SELECT count(*) FROM notes WHERE unread_reason IS NOT NULL";
+    assert_eq!(f.count(unread), 0, "no row stands for it");
     assert_eq!(f.handle.caught_up_from_ms().expect("window"), from);
 
     let Fixture {
@@ -675,7 +677,7 @@ fn a_rename_set_aside_leaves_the_comparison_to_read_the_new_path() {
     assert_eq!(f.row("b.md").expect("row").hash, moved);
 }
 
-/// TC-225: a note the disk refused has no second row to try.
+/// TC-225 (c): a note the disk refused has no second row to try.
 #[test]
 fn an_unreadable_note_that_cannot_be_stored_keeps_what_there_was() {
     let f = Fixture::new();
@@ -852,7 +854,7 @@ fn round(f: &Fixture, paths: Option<&[&str]>) {
     }
 }
 
-/// TC-225: a note without a row is unstored, and its file is renamed or deleted, or
+/// TC-225 (d): a note without a row is unstored, and its file is renamed or deleted, or
 /// goes with its folder.
 #[test]
 fn an_unstored_note_whose_file_has_gone_leaves_the_list() {
@@ -888,7 +890,7 @@ fn an_unstored_note_whose_file_has_gone_leaves_the_list() {
     }
 }
 
-/// TC-225: the file gets back the bytes, size and time its row has.
+/// TC-225 (e): the file gets back the bytes, size and time its row has.
 #[test]
 fn an_unstored_note_whose_row_fits_again_leaves_the_list() {
     for watched in [true, false] {
