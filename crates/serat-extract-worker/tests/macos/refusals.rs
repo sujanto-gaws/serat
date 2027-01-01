@@ -553,6 +553,10 @@ const BELOW: [&str; 4] = [
     "/System/Volumes/Data",
 ];
 
+/// With `/.vol`, the places that need a verdict: where the control cannot, the probe
+/// has not measured them.
+const VOL: &str = "/.vol";
+
 /// What the control must be able to list, or the probe proves too little.
 const LISTABLE: [&str; 5] = [
     "/Users",
@@ -638,7 +642,7 @@ pub fn top_folder(form: usize) {
     let mut listable = Vec::new();
     for place in names.iter().map(String::as_str).chain(BELOW) {
         let folder = fs::metadata(place).is_ok_and(|m| m.is_dir());
-        top(
+        let stat = top(
             &mut failures,
             &format!("lstat {place}"),
             [Some(EPERM), Some(EPERM)],
@@ -651,9 +655,16 @@ pub fn top_folder(form: usize) {
             [Some(EPERM), Some(EMFILE)],
             &[op, place],
         );
+        let needed = place == VOL || BELOW.contains(&place);
+        if needed && (stat.is_none() || read.is_none()) {
+            failures.push(format!("no verdict on {place}"));
+        }
         if read.is_some() && folder {
             listable.push(place.to_owned());
         }
+    }
+    if !names.iter().any(|name| name == VOL) {
+        failures.push(format!("no verdict on {VOL}: `/` does not list it"));
     }
     for place in LISTABLE {
         if !listable.iter().any(|l| l == place) {
@@ -701,6 +712,7 @@ pub fn top_folder(form: usize) {
     );
     if checked.is_none() {
         println!("RESULT: probe14 /.vol: the control cannot open {vol}");
+        failures.push("no verdict on the open by /.vol".to_owned());
     }
     settle(&failures);
 }
@@ -852,28 +864,33 @@ pub fn signals_and_sysctl() {
         },
     );
 
-    let value = |profile: Option<&str>, name: &str| {
+    let sysctl = |profile: Option<&str>, name: &str| {
         let out = tool(profile, "/usr/sbin/sysctl", &["-n", name], b"");
-        (
-            out.code == Some(0) && !out.stdout.trim().is_empty(),
-            out.line(),
-        )
+        let worked = out.code == Some(0) && !out.stdout.trim().is_empty();
+        (worked, out)
     };
     let denial = "(deny sysctl-read (sysctl-name \"kern.hostname\"))";
     let hostname = turned_round("probe13 sysctl kern.hostname", denial, |profile| {
-        value(profile, "kern.hostname")
+        // Never the value: on a real Mac the host name often holds its owner's name.
+        let (worked, out) = sysctl(profile, "kern.hostname");
+        found(&out, worked)
     });
     if !hostname.pass {
         failures.push("probe13 sysctl kern.hostname".to_owned());
     }
-    let ncpu = value(Some(&format!("{ALLOW_ALL}{denial}\n")), "hw.ncpu");
+    // The number of processors is no secret, and it shows that the tool answers.
+    let value = |profile: &str| {
+        let (worked, out) = sysctl(Some(profile), "hw.ncpu");
+        (worked, out.line())
+    };
+    let ncpu = value(&format!("{ALLOW_ALL}{denial}\n"));
     println!("RESULT: probe13 hw.ncpu with the denial: {ncpu:?}");
     if !ncpu.0 {
         failures.push("probe13 hw.ncpu does not show that the tool runs".to_owned());
     }
     // Recorded: if the tool does not run under our profile, its failure to read the
     // host name there says nothing about the name.
-    let ours = value(Some(confined()), "hw.ncpu");
+    let ours = value(confined());
     println!("RESULT: probe13 hw.ncpu under our profile: {ours:?}");
     settle(&failures);
 }

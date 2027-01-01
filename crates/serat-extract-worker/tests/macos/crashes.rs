@@ -1,6 +1,7 @@
 //! Probe 8: which crashes leave a report, and whether it holds a piece of the marker.
 
 use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,18 +18,26 @@ fn marker() -> Vec<u8> {
         .collect()
 }
 
-/// The report of `name` with `pid`, or the core file of `pid`, once it is whole. It is
-/// deleted, being the job's own.
+/// Core files seen. One holds a worker's whole memory, so any of them fails the probe.
+static CORE_FILES: AtomicUsize = AtomicUsize::new(0);
+
+/// The report of `name` with `pid`, once it is whole. It is deleted, being the job's own,
+/// and so is a core file of `pid`, which is counted.
 fn report_of(name: &str, pid: u32, wait: Duration) -> Option<String> {
     let until = Instant::now() + wait;
     loop {
-        for path in all() {
-            let file = file_name(&path);
+        let paths = all();
+        // Before any report is returned.
+        for path in &paths {
+            let file = file_name(path);
             if file == format!("core.{pid}") {
                 println!("STOP: probe8 a core file was left: {file}");
-                delete(&path);
-                continue;
+                CORE_FILES.fetch_add(1, Ordering::Relaxed);
+                delete(path);
             }
+        }
+        for path in paths {
+            let file = file_name(&path);
             if !file.starts_with(name) {
                 continue;
             }
@@ -325,6 +334,10 @@ pub fn crash_reports() {
     if left > 0 {
         println!("STOP: probe8 {left} reports came late or could not be read");
         failures.push(format!("{left} reports were not read"));
+    }
+    let cores = CORE_FILES.load(Ordering::Relaxed);
+    if cores > 0 {
+        failures.push(format!("{cores} core files were left"));
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }

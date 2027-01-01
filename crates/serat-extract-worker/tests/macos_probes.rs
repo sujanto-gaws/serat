@@ -402,7 +402,7 @@ fn starts_under_load(close: bool, counts: impl Fn(usize) -> bool) -> usize {
 }
 
 /// A descriptor that every program started from here is handed, and its number: the first
-/// free one from `at` on. The hosted runner hands on descriptors of its own, 131 among them.
+/// free one from `at` on. The hosted runner hands on descriptors of its own, and 131 may be among them.
 fn handed_on(at: i32) -> (OwnedFd, i32) {
     let hosts = fs::File::open("/private/etc/hosts").expect("hosts");
     let handed = fcntl_dupfd_cloexec(&hosts, at).expect("a duplicate");

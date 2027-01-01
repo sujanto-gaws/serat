@@ -55,6 +55,10 @@ on:
         description: "Run only the jobs on macOS (#445)"
         type: boolean
         default: false
+      no_mac:
+        description: "Leave out the jobs on macOS, for a run started for something else (#445)"
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -261,7 +265,7 @@ jobs:
   # evidence starts with RESULT:, and a stop condition of the amendment's brief with STOP:.
   macos-machine-checks:
     name: macOS confinement probes (${{ matrix.arch }})
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.no_mac
     strategy:
       fail-fast: false
       matrix:
@@ -277,7 +281,6 @@ jobs:
       - name: The machine
         run: |
           echo "RESULT: macOS $(sw_vers -productVersion) $(sw_vers -buildVersion), $(uname -m)"
-          echo "RESULT: account $(id -un), uid $(id -u)"
           if id -Gn | grep -qw admin; then echo "RESULT: administrator: yes"; else echo "RESULT: administrator: no"; fi
           echo "RESULT: $(csrutil status)"
       # One test for each probe, one after the other. A release build, because probe 6
@@ -302,7 +305,7 @@ jobs:
   macos-profile-lines:
     name: macOS profile lines needed on some image
     needs: macos-machine-checks
-    if: always() && github.event_name == 'workflow_dispatch'
+    if: always() && github.event_name == 'workflow_dispatch' && !inputs.no_mac
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
