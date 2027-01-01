@@ -1,6 +1,6 @@
 # Source files allowed to name a socket or network-client API (NFR-SEC-01, T-04).
 # One `workspace-relative/path.rs:pattern` per line, then a `#` reason on the line above it.
-# No shipped file under crates/, bench/ or contracts/ uses a socket; the entries below are a name in a deny-list and one bench-only example. Adding an entry is a
+# No shipped file under crates/, bench/ or contracts/ uses a socket; the entries below are a name in a deny-list, one bench-only example, and the sandbox probes, which are test programs and tests. Adding an entry is a
 # decision for the architect and code-reviewer, not a way to make the test pass.
 
 # serat-core's dependency-rule test spells "reqwest" in its own deny-lists and in synthetic
@@ -34,3 +34,19 @@ crates/serat-extract-worker/src/bin/serat-extract-spike.rs:TcpStream
 # do connect to 1.1.1.1 and look up example.com.
 crates/serat-extract/src/windows_tests.rs:std::net
 crates/serat-extract/src/windows_tests.rs:TcpListener
+
+# Task #445: the probes of the macOS confinement, compiled on macOS only and never shipped
+# (ADR-0024 Amendment 10 section 7). The test program makes the sockets and the lookup that
+# the confinement must refuse; the tests hold loopback listeners that must hear nothing from
+# a confined run, and their control arms do connect to 1.1.1.1 and look up example.com.
+crates/serat-extract-worker/src/bin/spike/macos.rs:std::net
+crates/serat-extract-worker/src/bin/spike/macos.rs:TcpStream
+crates/serat-extract-worker/src/bin/spike/macos.rs:UdpSocket
+crates/serat-extract-worker/src/bin/spike/macos.rs:ToSocketAddrs
+crates/serat-extract-worker/src/bin/spike/macos.rs:net (braced import)
+crates/serat-extract-worker/tests/macos_probes.rs:std::net
+crates/serat-extract-worker/tests/macos_probes.rs:TcpListener
+crates/serat-extract-worker/tests/macos/refusals.rs:std::net
+crates/serat-extract-worker/tests/macos/refusals.rs:TcpListener
+crates/serat-extract-worker/tests/macos/refusals.rs:UdpSocket
+crates/serat-extract-worker/tests/macos/refusals.rs:net (braced import)
