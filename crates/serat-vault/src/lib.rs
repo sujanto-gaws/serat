@@ -523,7 +523,7 @@ impl Vault {
     /// or `None` if the platform could not give one.
     #[must_use]
     pub fn identity(&self) -> Option<FileIdentity> {
-        self.identity
+        self.opening()
     }
 
     /// The ignore rules in force.
@@ -759,8 +759,9 @@ impl Vault {
     /// [`VaultError::Io`] if the root itself cannot be read. A directory that cannot
     /// be read part-way through is skipped rather than fatal: one unreadable folder
     /// must not stop a vault from indexing (design goal 5).
-    /// [`VaultError::VaultFolder`] if the folder is lost when the walk ends: the index
-    /// drops the rows a walk does not list, and an empty mount point lists nothing.
+    /// [`VaultError::VaultFolder`] if the folder is lost before the walk starts, with
+    /// nothing listed, or when it ends: the index drops the rows a walk does not list,
+    /// and an empty mount point lists nothing.
     pub fn walk(&self) -> Result<Vec<serat_core::SourceEntry>, VaultError> {
         // Before too: an empty mount point that is listed, with the drive back by the
         // end, would pass the check there with nothing listed.
@@ -771,7 +772,7 @@ impl Vault {
     /// The end of a walk: only a folder that is still the vault's publishes its list of
     /// refused names, and its listing.
     pub(crate) fn end_listing(&self, scope: &str, refused: Vec<Refusal>) -> Result<(), VaultError> {
-        self.check_folder_for_absence(&display(self.root()))?;
+        self.check_folder_and_witness(&display(self.root()))?;
         self.refusals().replace_scope(scope, refused);
         Ok(())
     }
@@ -780,7 +781,7 @@ impl Vault {
     /// without that part, only in the vault's folder: a folder that has gone, and may be
     /// back by the end, would leave a short listing.
     pub(crate) fn part_unread(&self) -> Result<(), VaultError> {
-        self.check_folder_for_absence(&display(self.root()))
+        self.check_folder_and_witness(&display(self.root()))
     }
 
     /// Read a file and hash it, **never downloading**: an online-only file is refused

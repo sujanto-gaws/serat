@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serat_core::{
     AssetExtractor, AssetLocator, ContentHash, ExtractedBlock, ExtractedBlocks, ExtractionOutcome,
-    ExtractorVersion, VaultPath, mime_for_extension, mime_for_path,
+    ExtractorVersion, VaultError, VaultPath, mime_for_extension, mime_for_path,
 };
 
 #[path = "../../../contracts/extractor.rs"]
@@ -117,6 +117,18 @@ impl Extractor {
             off: OnceLock::new(),
             feeders: Arc::default(),
         })
+    }
+
+    /// Have `confirm` asked before the cache makes a folder, `.serat/` included; at an
+    /// error none is made and nothing is cached. A vault passes the question whether its
+    /// folder is still its own (task #399).
+    #[must_use]
+    pub fn confirm_folders_with(
+        mut self,
+        confirm: impl Fn() -> Result<(), VaultError> + Send + Sync + 'static,
+    ) -> Self {
+        self.cache.confirm = Box::new(confirm);
+        self
     }
 
     /// Kill every running worker and run no more. Each `extract` in flight returns
