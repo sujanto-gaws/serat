@@ -1,6 +1,6 @@
 # ADR-0016: Editor saves are patches against a base, and external changes arrive in the same coordinates
 
-**Status:** accepted — code-reviewer approved task #5 (merged at `d0d5300`); these nits folded in afterwards; §2 step 3, §3 and §4 amended from task #33's implementation on 2026-10-20 and after code-reviewer-2's review; §2's save triggers amended on 2026-12-31 (task #374, *The 2 s bound*); §4 amended on 2026-12-31 (task #390, a vault switch), and §3 (task #391, a refused registration) · **Date:** 2026-09-24 · **Serves:** FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04, US-06, US-07
+**Status:** accepted — code-reviewer approved task #5 (merged at `d0d5300`); these nits folded in afterwards; §2 step 3, §3 and §4 amended from task #33's implementation on 2026-10-20 and after code-reviewer-2's review; §2's save triggers amended on 2026-12-31 (task #374, *The 2 s bound*); §4 amended on 2026-12-31 (task #390, a vault switch), and §3 (task #391, a refused registration; amended on 2027-01-01, task #444) · **Date:** 2026-09-24 · **Serves:** FR-VLT-03, FR-VLT-05, NFR-REL-01, NFR-CMP-01, C-04, US-06, US-07
 **Extended by ADR-0008 Amendment 1 (P2, task #234):** a view's field write enters an open buffer as a history-recorded change, and holds an arriving `ExternalChange` as a save in flight does (§2, §4)
 **Honours:** ADR-0006 (the document stays text), ADR-0008 (no serialiser in any write path — extended here from view writes to editor saves), ADR-0007 (the wire types are generated)
 
@@ -105,12 +105,14 @@ serat-app records the base bytes and hash of every note open in an editor. When 
 
 **If the edits cover more than half the file**, one whole-document edit is sent, because position is meaningless at that point (§3.3's fallback, kept). "More than half" is measured as `max(bytes removed, bytes added) × 2 > max(base size, other size)`. Removed and added are summed over the hunks' whole lines, each counted with one terminator, before character refinement. Taking the larger of the two sides means a note rewritten from scratch is whole-document whichever version is shorter.
 
-**A refused registration (2026-12-31, task #391; amended the same day after review; NFR-REL-01, FR-EDT-01).** serat-app records a note when the editor calls `note_opened`. That call is refused with `StaleHash` when the file changed after the editor read it, and until now the editor ignored the answer: it showed old text, got no `ExternalChange` for it, and each of its saves was refused. It now registers in steps. **Every decision is made after the last wait and carried out in the same turn, so nothing typed or saved meanwhile is missed.**
+**A refused registration (2026-12-31, task #391; amended the same day after review, and on 2027-01-01 by task #444: *What a refusal means*; NFR-REL-01, FR-EDT-01, FR-VLT-04).** serat-app records a note when the editor calls `note_opened`. That call is refused with `StaleHash` when the file changed after the editor read it, and until now the editor ignored the answer: it showed old text, got no `ExternalChange` for it, and each of its saves was refused. It now registers in steps. **Every decision is made after the last wait and carried out in the same turn, so nothing typed or saved meanwhile is missed.**
 
 1. Call `note_opened` with the buffer's base hash of this moment. Wait for the answer, and then until no save of this buffer is running.
 2. End here if the note is no longer the one in the editor. If the call was accepted, look at the base first, before anything else can end the run:
-   - *it is still the hash that was sent:* the note is registered. Done, also if the editor has become read-only or a conflict is open meanwhile. No later run calls again.
+   - *it is still the hash that was sent:* the note is registered. Done, also if the editor has become read-only or a conflict is open meanwhile. No later run calls again. If the note was held as deleted, the file is back with the bytes of the base: the deletion is lifted and unsaved text is saved again, unless the note was reported gone once more during the call.
    - *it has moved:* release the note with `note_closed`, because serat-app counts the opens, and go on as not registered.
+
+   If the call was refused, *What a refusal means* (below) comes first. It can end the run.
 3. End here, not registered, if a refused save, a conflict or a deletion is already being handled (§2, §4), or if the editor is read-only for a vault switch or a closing window.
 4. The base is no longer the hash that was sent: the editor's own save moved it. Go to 1, whatever the answer was. Otherwise, refused with anything but `StaleHash`: end, not registered.
 5. `StaleHash`: read the file, and wait again until no save is running. End as in 2 and 3, and go to 1 if the base has moved. Otherwise:
@@ -118,7 +120,29 @@ serat-app records the base bytes and hash of every note open in an editor. When 
    - *nothing unsaved:* apply the difference between the base and the file as §4 applies an external change to a clean buffer, in place and outside the undo history, take the hash that was read as the base, and go to 1;
    - *something unsaved:* the conflict path of §4, at the hash that was read. The text stays, and the user chooses. serat-app holds no bytes of that base, so there is nothing to ask `request_external_diff` for.
 
-A run calls `note_opened` at most three times, and a failed read ends it. The note then stays editable and is not registered. A new run starts when its base next moves (a save, *Keep mine*, *Take theirs*), when the window gets the focus, or when a refused vault switch gives the editor back. One run at a time for each buffer.
+A run calls `note_opened` at most three times, and a failed read ends it. The note then stays editable and is not registered. A new run starts when its base next moves (a save, *Keep mine*, *Take theirs*), when the window gets the focus, when a refused vault switch gives the editor back, or when the clock of the next part runs out. One run at a time for each buffer.
+
+**What a refusal means (2027-01-01, task #444; built at ebba979 but for the two cases named below).** Until the note is registered, serat-app reports nothing about it. So the answer to `note_opened` is the only news of a file that has gone, and it must not be dropped.
+
+| Answer to `note_opened` | Then |
+|---|---|
+| `NotFound` | **The note was deleted,** and is treated as in a reported deletion (§4): the text stays, the notice is shown, and only the save command writes the file again. Not if the base moved or a deletion was lifted during the call, because then the note was written meanwhile: go to 1. The clock starts, so that the file's return is seen |
+| `Io` | It says nothing about the file, so it is no deletion. The clock starts |
+| `StaleHash`, note held as deleted | The file is back with other bytes. The deletion is lifted, unless the note was reported gone once more during the call. Then the next rule, and the steps |
+| `StaleHash`, and a refused save stands with no conflict shown | **The difference is asked for at once** (§2, `request_external_diff`). No save will run to ask for it, so otherwise the text would stay unsaved and nothing would say so |
+| `NotLocal`, `NotUtf8`, any other | The file is there, so it is no deletion. The run ends, and the clock does not start: only the user or another program can change this, and the window's focus or a save asks again. If the note is held as deleted, the clock does start |
+
+- **The clock** is that of a failed save: 1.8 s, one for each editor, and no key is needed. It also starts when the read of step 5 ends with `Io` or `NotFound`. It repeats for as long as the answer is the same. It ends when another note is opened, when the note or the editor is closed, and it asks nothing during a vault switch.
+- **It does not count as a failed save.** No text was refused, so the not-saved line and the clock of §2 are left alone. Nothing is at risk while it repeats: every save carries its base and is refused if the file is another.
+- **The price** is one try to read a missing or unreadable file every 1.8 s while its note is open. A note that was registered when it was deleted costs nothing, because serat-app watches it.
+- **`NotFound` can be believed only where a lost vault folder is not reported as one.** That is the check of #399 (architecture §3.4, rule 1), which is not in this branch. Until both are together, a drive that goes before the registration shows as a deleted note. The text stays, and nothing is written unasked.
+
+***Not built:* the question depends on the state and not on the moment.** The code asks only directly after it has lifted a deletion. Both cases were shown by a test at ebba979. The fourth row covers them as it is written, because it does not ask whether there was a deletion:
+
+- **The answer arrives while a vault switch holds the editor.** The deletion is lifted, nothing is asked, and when the switch is refused nothing is asked either. The typed text stays unsaved with no notice and no conflict. While the editor is held nothing is asked; the run after the switch is refused does it.
+- **The question itself fails** (`Io`, or the file has gone again). The not-saved line is shown, and Serat never asks again. So the clock starts then too.
+
+If the question ends without a conflict, the run goes to 1, because the note is still not registered.
 
 Two consequences for the rest of the app:
 

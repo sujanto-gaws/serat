@@ -798,7 +798,7 @@ The fix was 15× (from 924 ms p95), but the hub-note p95 still misses NFR-PRF-03
            - (4) **A save lands before a slow `note_opened`, which answers with that save's hash:** registered under it, with no read, no conflict and the undo history kept. Once with nothing more typed, once with more typed, and once where the save's own answer comes after the refusal.
            - (5) A save lands and `note_opened` is accepted for the older hash: released and registered again, and serat-app still counts one open. With the base unmoved and the editor read-only by then: registered, and no second call after a cancelled switch.
            - (6) `request_external_diff` answers `StaleHash` with the buffer's own base: no conflict. **After a refused save with unsaved text, where the disk has the base again: the next save goes out and lands,** and the note is registered.
-           - (7) Failed with `Io`: registered after the next save that succeeds, and, with nothing typed, when the window gets the focus.
+           - (7) Failed with `Io`: registered after the next save that succeeds, and, with nothing typed, when the window gets the focus. Since task #444 also every 1.8 s with no key, and `NotFound` is a deletion (ADR-0016 §3, *What a refusal means*).
            - (8) Refused each time, with a new hash each time: three calls and no fourth until the base moves or the window gets the focus.
 
            - (9) The note is reopened, and step 5 applies newer text while the reopen's own read is pending: the older text is not installed.
