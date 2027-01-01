@@ -138,11 +138,7 @@ impl IndexHandle {
         commit_observer: Option<CommitObserver>,
     ) -> Result<Self, IndexError> {
         let path = crate::index_path(index_dir);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| IndexError::Corrupt {
-                message: format!("could not create {}: {err}", parent.display()),
-            })?;
-        }
+        crate::lock::create_index_dir(index_dir)?;
         let conn = schema::open(&path)?;
         schema::bootstrap_if_empty(&conn)?;
         let after_unclean_shutdown = !schema::begin_session(&conn)?;
@@ -233,10 +229,18 @@ impl IndexHandle {
         self.actor.commit_gate()
     }
 
-    /// The writer's fault injector, for in-crate tests of a flush that fails.
-    #[cfg(test)]
-    pub(crate) fn fault_injector(&self) -> crate::writer::FaultInjector {
+    /// The writer's fault injector, for tests of a write that fails.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[must_use]
+    pub fn fault_injector(&self) -> crate::writer::FaultInjector {
         self.actor.fault_injector()
+    }
+
+    /// What is wrong with this handle's writer, if anything (architecture 3.1.2,
+    /// rule 6). A rebuild in place makes a new writer and with it a new one.
+    #[must_use]
+    pub fn writer_status(&self) -> std::sync::Arc<crate::WriterStatus> {
+        self.writer().status()
     }
 
     /// Where the index lives.
@@ -394,6 +398,9 @@ impl IndexHandle {
     /// The old handle is consumed and does not mark a clean close: the index it
     /// described is being discarded. The caller bumps its handle epoch for the new one.
     ///
+    /// `closing` is asked only while the rebuild waits for a held batch, every 50 ms:
+    /// `true` ends the wait with the batch's error (#423).
+    ///
     /// # Errors
     ///
     /// [`RebuildFailed`]. **With no handle in it** (any other failure once the writer
@@ -407,6 +414,7 @@ impl IndexHandle {
         source: &dyn NoteSource,
         parser: &dyn NoteParser,
         vault_root: &Path,
+        closing: &dyn Fn() -> bool,
     ) -> Result<(Self, crate::RebuildReport), RebuildFailed> {
         release();
         let db = crate::index_path(&self.index_dir);
@@ -427,7 +435,9 @@ impl IndexHandle {
             distrusted,
             _lock: lock,
         } = self;
-        actor.shutdown()?;
+        // A held batch fails its flush once more, and goes with the writer: the rebuild
+        // reads every file again (#423).
+        let _ = actor.shutdown();
         // The lock this handle held is kept across the rebuild and passed to the new
         // handle, so no other process can slip in between (task #154).
         if let Err(failed) = crate::rebuild::remove_index(&db) {
@@ -453,12 +463,15 @@ impl IndexHandle {
             });
         }
         let report = crate::rebuild::build_locked(
-            source,
-            parser,
-            vault_root,
-            &index_dir,
-            DEFAULT_QUEUE_DEPTH,
+            &crate::rebuild::Build {
+                source,
+                parser,
+                vault_root,
+                index_dir: &index_dir,
+                queue_depth: DEFAULT_QUEUE_DEPTH,
+            },
             removal,
+            closing,
         )?;
         Ok((
             Self::open_locked(&index_dir, DEFAULT_QUEUE_DEPTH, lock, commit_observer)?,
@@ -466,8 +479,8 @@ impl IndexHandle {
         ))
     }
 
-    /// The index is known to be damaged and is being kept for now: close it without the
-    /// clean-close marker, so that the next open checks it again.
+    /// The index is known to be damaged and is being kept for now:
+    /// [`IndexHandle::close`] then has the next open rebuild it (#423).
     pub fn distrust(&mut self) {
         self.distrusted = true;
     }
@@ -495,11 +508,16 @@ impl IndexHandle {
         let Self {
             mut actor,
             distrusted,
+            // Held until the actor has stopped.
+            _lock,
             ..
         } = self;
         actor.stop_checkpointer();
         if !distrusted {
             let _marked = actor.handle().close_clean()?;
+        } else if let Err(error) = actor.handle().close_distrusted() {
+            // Not the close's failure: the next open checks the index instead.
+            eprintln!("serat: index: the damaged index was not marked for a rebuild: {error}");
         }
         actor.shutdown()
     }
@@ -657,6 +675,111 @@ pub(crate) fn build_op(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `index_meta` says after a distrusted handle has closed.
+    fn closed_distrusted(dir: &Path, before_close: impl FnOnce(&IndexHandle)) -> (String, i64) {
+        let built = IndexHandle::open(dir).expect("open");
+        built.writer().mark_ready("/vault", 0).expect("ready");
+        built.close().expect("close");
+        // A session of its own, which clears the clean-close marker as it opens.
+        let mut handle = IndexHandle::open(dir).expect("open again");
+        handle.distrust();
+        before_close(&handle);
+        // The batch a damaged index keeps is the close's error, as it was before.
+        let _ = handle.close();
+        crate::schema::open(&crate::index_path(dir))
+            .expect("reader")
+            .query_row("SELECT state, clean_close FROM index_meta", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("meta")
+    }
+
+    struct Nothing;
+
+    impl NoteSource for Nothing {
+        fn entries(&self) -> Result<Vec<serat_core::SourceEntry>, serat_core::VaultError> {
+            Ok(Vec::new())
+        }
+
+        fn load(&self, path: &VaultPath) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+            Err(serat_core::VaultError::NotFound {
+                path: path.as_str().to_owned(),
+            })
+        }
+    }
+
+    impl NoteParser for Nothing {
+        fn parse(
+            &self,
+            _: &VaultPath,
+            _: &[u8],
+        ) -> Result<serat_core::ParsedNote, serat_core::ParseError> {
+            Ok(serat_core::ParsedNote::default())
+        }
+    }
+
+    /// A held batch does not keep the index from being rebuilt: damaged (11) or full
+    /// (13).
+    #[test]
+    fn a_rebuild_in_place_succeeds_with_a_batch_held() {
+        for code in [11, 13] {
+            let dir = tempfile::tempdir().expect("temp");
+            let handle = IndexHandle::open(dir.path()).expect("open");
+            handle.writer().mark_ready("/vault", 0).expect("ready");
+            handle.fault_injector().fail_every_commit_with(code);
+            let path = VaultPath::new("a.pdf").expect("path");
+            handle
+                .writer()
+                .submit_blocking(serat_core::IndexOp::Remove { path })
+                .expect("submit");
+            let status = handle.writer_status();
+            let started = std::time::Instant::now();
+            while !status.holding() {
+                assert!(started.elapsed().as_secs() < 30, "not held");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let (rebuilt, _) = handle
+                .rebuild_in_place(&|| {}, &Nothing, &Nothing, dir.path(), &|| false)
+                .map_err(|failed| (failed.error, failed.kept.is_some()))
+                .expect("rebuilt");
+            assert!(!rebuilt.writer_status().holding());
+            rebuilt.close().expect("close");
+        }
+    }
+
+    /// TC-229, this crate's part: the next open finds a rebuild that did not finish.
+    #[test]
+    fn closing_a_distrusted_handle_has_the_next_open_rebuild() {
+        let dir = tempfile::tempdir().expect("temp");
+        let meta = closed_distrusted(dir.path(), |handle| {
+            // SQLITE_CORRUPT, over a sound file and with a batch that meets it.
+            handle.fault_injector().fail_every_commit_with(11);
+            let path = VaultPath::new("a.pdf").expect("path");
+            handle
+                .writer()
+                .submit_blocking(serat_core::IndexOp::Remove { path })
+                .expect("submit");
+        });
+        assert_eq!(meta, ("building".to_owned(), 0));
+        let inspected = crate::schema::inspect(&crate::index_path(dir.path())).expect("inspect");
+        assert_eq!(
+            inspected,
+            crate::IndexState::Unusable {
+                reason: crate::UnusableReason::RebuildInterrupted
+            }
+        );
+    }
+
+    /// TC-229, the second case: where the write fails, the index is left to the check.
+    #[test]
+    fn a_distrusted_close_that_cannot_write_the_mark_leaves_the_index_ready() {
+        let dir = tempfile::tempdir().expect("temp");
+        let meta = closed_distrusted(dir.path(), |handle| {
+            handle.fault_injector().fail_rebuild_mark();
+        });
+        assert_eq!(meta, ("ready".to_owned(), 0));
+    }
     use serat_core::{ContentHash, NoteMeta, ParseError, ParsedNote, SourceEntry, VaultError};
     use std::sync::Mutex;
 

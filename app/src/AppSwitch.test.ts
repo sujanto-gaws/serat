@@ -171,6 +171,18 @@ describe("a switch refused before the dialog", () => {
   });
 });
 
+it("search is behind beside a refused switch: the note comes first, and nothing is said of the saved notes", async () => {
+  await start();
+  await type("!");
+  await emit("note://external-change", { kind: "deleted", path: "a.md", vault_id: "A" });
+  await emit("index://status", { vault_id: "A", state: READY, behind: "other" });
+  await switchVault();
+  expect(lines()).toBe(LINE);
+  expect(at("behind-unsaved").exists()).toBe(true);
+  expect(at("behind-safe").exists()).toBe(false);
+  expect(wrapper.find(".index-behind-short").exists()).toBe(true);
+});
+
 describe("a switch refused after the dialog", () => {
   let pick: ReturnType<typeof deferred<unknown>>;
   let save: ReturnType<typeof deferred<unknown>>;

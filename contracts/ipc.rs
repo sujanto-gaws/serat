@@ -376,6 +376,21 @@ pub enum ExtractionReason {
     StartFailed,
 }
 
+/// Why the index is behind, as the user is told (architecture 3.1.2, rule 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum BehindCause {
+    /// Another program is using the index.
+    Locked,
+    /// No room on the disk.
+    DiskFull,
+    /// The index may not be written.
+    ReadOnly,
+    /// Anything else, damage included.
+    Other,
+}
+
 /// `index_status() -> IndexStatus`
 ///
 /// Serves NFR-PRF-01, NFR-REL-02. A poll returning the same value the event
@@ -451,21 +466,6 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub not_local: Option<u32>,
-    // RULED, NOT BUILT (task #423; FR-VLT-04, FR-NAV-02, NFR-REL-01; architecture.md
-    // 3.1.2, *A change the index cannot store*):
-    //
-    //     /// Changes on disk have not reached the index for 10 s or more, or the index is
-    //     /// known to be damaged and could not be rebuilt. Search, backlinks and queries may
-    //     /// miss the newest changes. Says nothing about whether a note is saved. Present
-    //     /// only while `state` is `Ready`; sent again when it changes or ends.
-    //     #[serde(default, skip_serializing_if = "Option::is_none")]
-    //     #[ts(optional)]
-    //     pub behind: Option<IndexBehind>,
-    //
-    //     /// Why (architecture.md has the codes). All but `Other` end by themselves once
-    //     /// the cause does.
-    //     #[serde(rename_all = "snake_case")]
-    //     pub enum IndexBehind { Locked, DiskFull, ReadOnly, Other }
     /// How many notes the index holds by name only because Serat could not read them, or
     /// could not make sense of what it read ([`UnreadReason`]; task #402, US-05,
     /// FR-NAV-01, FR-VLT-01). Present only while `state` is `Ready` and the notes have
@@ -474,6 +474,14 @@ pub struct IndexStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unread_notes: Option<u32>,
+    /// Search is behind (task #423; FR-VLT-04, FR-NAV-02, NFR-USE-01): changes on disk,
+    /// one note's or all of them, have not reached the index for 10 seconds, or the index
+    /// is damaged. Search, backlinks and queries still answer from what it stored before,
+    /// and may miss some changes. Says nothing about whether a note is saved. Present only
+    /// while `state` is `Ready`; absent means it is not behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub behind: Option<BehindCause>,
     /// Whether text is being extracted from binaries (task #294; FR-BIN-07, FR-BIN-10,
     /// NFR-USE-03, ADR-0024 Amendment 3). Absent until the extraction queue has been
     /// started, which is after the index is `Ready` and caught up, and with no vault
