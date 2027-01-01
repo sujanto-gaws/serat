@@ -105,6 +105,7 @@ fn open_vault_is_refused_and_the_five_granted_commands_are_not() {
         .invoke_handler(tauri::generate_handler![
             commands::open_vault,
             commands::open_last_vault,
+            commands::launch_result,
             commands::read_file,
             commands::write_file,
             commands::index_status,
@@ -265,6 +266,7 @@ fn open_vault_is_refused_and_the_five_granted_commands_are_not() {
     for (cmd, body) in [
         ("refused_names", json!({})),
         ("open_last_vault", json!({})),
+        ("launch_result", json!({})),
         ("get_ui_settings", json!({})),
         ("set_ui_theme", json!({ "args": { "theme": "dark" } })),
         ("gitignore_offer_status", json!({})),

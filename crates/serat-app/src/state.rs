@@ -330,7 +330,7 @@ struct OpenVault {
 
 /// How long closing a vault waits for the vault thread (it may be inside a
 /// reconciliation, which refuses further reads once the close has begun).
-const CLOSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const CLOSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A test hook called with the new vault id.
 #[cfg(test)]
@@ -500,6 +500,10 @@ fn first_entry(folder: &std::path::Path) -> FirstEntry {
 #[cfg(test)]
 type LookHook = Arc<dyn Fn(&std::path::Path) -> FirstEntry + Send + Sync>;
 
+/// A step about to ask the folder, with the path it asks about.
+#[cfg(test)]
+type AskHook = Arc<dyn Fn(&std::path::Path) + Send + Sync>;
+
 /// What is to become of the remembered vault (task #464).
 enum Remembered {
     /// Nothing is remembered, or it is not to be opened by itself for another reason.
@@ -508,19 +512,23 @@ enum Remembered {
     Left(String),
     Opens(PathBuf),
 }
-
-/// How the open at launch ended ([`AppState::open_at_launch`]).
-#[derive(Debug, Default)]
-pub struct LaunchOpen {
-    /// The vault that was opened, for `BootInfo::vault` and `vault_id`.
-    pub opened: Option<VaultOpened>,
-    /// `BootInfo::vault_left`.
-    pub vault_left: Option<String>,
-}
-
 /// Test seams on the open path, so the orderings §3.4 states can be forced.
 #[derive(Default, Clone)]
 pub(crate) struct OpenHooks {
+    /// Runs before the folder is asked for its path, identity and ignore file, with no
+    /// lock held (task #468).
+    #[cfg(test)]
+    pub(crate) ask: Option<AskHook>,
+    /// Runs on the switcher's thread before it loads the record, and the longest a close
+    /// waits for that thread (task #468).
+    #[cfg(test)]
+    pub(crate) record_load: Option<(AskHook, std::time::Duration)>,
+    /// In place of [`LAUNCH_WAIT`].
+    #[cfg(test)]
+    pub(crate) launch_wait: Option<std::time::Duration>,
+    /// Refuse the launch open its thread.
+    #[cfg(test)]
+    pub(crate) no_launch_thread: bool,
     /// Answers the look into the remembered folder (task #464).
     #[cfg(test)]
     pub(crate) look: Option<LookHook>,
@@ -745,6 +753,8 @@ pub struct AppState {
     opening: Mutex<()>,
     open: RwLock<Option<OpenVault>>,
     vaults_opened: AtomicU64,
+    /// The open at launch (task #468).
+    launch: launch::Launch,
     /// Backing counters for [`AppState::save_path_outcomes`] (F-382). Process
     /// lifetime, not per-vault: a benchmark diffs two snapshots around its own run
     /// rather than needing them reset on `open_vault`.
@@ -882,6 +892,7 @@ impl AppState {
             opening: Mutex::new(()),
             open: RwLock::new(None),
             vaults_opened: AtomicU64::new(0),
+            launch: launch::Launch::default(),
             save_handle_missing: AtomicU64::new(0),
             save_writer_refused: AtomicU64::new(0),
             save_submitted: AtomicU64::new(0),
@@ -923,6 +934,7 @@ impl AppState {
             opening: Mutex::new(()),
             open: RwLock::new(None),
             vaults_opened: AtomicU64::new(0),
+            launch: launch::Launch::default(),
             save_handle_missing: AtomicU64::new(0),
             save_writer_refused: AtomicU64::new(0),
             save_submitted: AtomicU64::new(0),
@@ -1061,19 +1073,28 @@ impl AppState {
         args: OpenVaultArgs,
         opener: O,
     ) -> Result<VaultOpened, IpcError> {
+        // Before `opening`: a folder that does not answer holds up no other open, and not
+        // the window's close (task #468).
+        let path = args.root.clone();
+        let asked = self.ask_folder(args)?;
         let opening = self.lock_opening();
-        self.open_vault_guarded(&opening, args, opener)
+        if self.window_closing() {
+            return Err(IpcError::Io {
+                path,
+                message: "the window is closing".to_owned(),
+            });
+        }
+        self.open_vault_guarded(&opening, asked, opener, false)
     }
 
-    /// The body of [`AppState::open_vault_with`], for a caller that already holds `opening`
-    /// (`choose_vault_with` checks for an exit under it, then opens under the same guard).
-    fn open_vault_guarded<O: IndexOpen>(
-        &self,
-        opening: &std::sync::MutexGuard<'_, ()>,
-        args: OpenVaultArgs,
-        mut opener: O,
-    ) -> Result<VaultOpened, IpcError> {
+    /// Ask the folder for its path, its identity and its ignore file. Writes nothing, and
+    /// no lock is held: on a dead share this waits as long as the system does.
+    fn ask_folder(&self, args: OpenVaultArgs) -> Result<Vault, IpcError> {
         let requested = PathBuf::from(&args.root);
+        #[cfg(test)]
+        if let Some(hook) = &self.hooks.ask {
+            hook(&requested);
+        }
         let opened =
             Vault::open(&requested).map_err(|_| IpcError::VaultNotFound { path: args.root })?;
         #[cfg(test)]
@@ -1095,6 +1116,19 @@ impl AppState {
         } else {
             opened
         };
+        Ok(opened)
+    }
+
+    /// The body of [`AppState::open_vault_with`], for a caller that already holds `opening`
+    /// and has asked the folder (`choose_vault_with` checks for the window's close under
+    /// it, then opens under the same guard). `by_launch`: this is the launch's own open.
+    fn open_vault_guarded<O: IndexOpen>(
+        &self,
+        opening: &std::sync::MutexGuard<'_, ()>,
+        opened: Vault,
+        mut opener: O,
+        by_launch: bool,
+    ) -> Result<VaultOpened, IpcError> {
         let vault = Arc::new(opened);
         let root = vault.root().to_path_buf();
 
@@ -1107,10 +1141,7 @@ impl AppState {
         // nothing exists yet, is dropped (task #390).
         self.close_for_switch(opening, self.flush_deadline)?;
 
-        let vault_id = format!(
-            "v{}",
-            self.vaults_opened.fetch_add(1, Ordering::Relaxed) + 1
-        );
+        let vault_id = self.mint_vault_id(by_launch);
         // The ruled point (architecture §3.4 "Which vault an event belongs to"): after the
         // old vault is closed and the new id is minted, before anything that can carry
         // that id exists. The three steps below can still fail through `?`; the front end
@@ -1184,15 +1215,12 @@ impl AppState {
         let tree_paths = Arc::new(TreePaths::default());
         #[cfg(test)]
         self.inject(FailAt::Switcher, &root)?;
-        let switcher = Switcher::new(
-            Arc::clone(&vault),
-            serat_index::index_path(&index_dir_for(&root)),
-            Arc::clone(&tree_paths),
-        )
-        .map_err(|err| IpcError::Io {
-            path: root.display().to_string(),
-            message: format!("could not start the switcher thread: {err}"),
-        })?;
+        let switcher = self
+            .switcher(&vault, &root, Arc::clone(&tree_paths))
+            .map_err(|err| IpcError::Io {
+                path: root.display().to_string(),
+                message: format!("could not start the switcher thread: {err}"),
+            })?;
         let observing = Arc::clone(&switcher);
         let queries = Arc::new(crate::query::QueryService::default());
         // A rebuild commits in bulk, which the commit observer does not see.
@@ -1685,6 +1713,30 @@ impl AppState {
             vault_id,
             index: index_state,
         })
+    }
+
+    fn switcher(
+        &self,
+        vault: &Arc<Vault>,
+        root: &std::path::Path,
+        tree: Arc<TreePaths>,
+    ) -> std::io::Result<Arc<Switcher>> {
+        let db = serat_index::index_path(&index_dir_for(root));
+        #[cfg(test)]
+        if let Some((hold, limit)) = self.hooks.record_load.clone() {
+            let load = move |vault: &Vault| {
+                hold(vault.root());
+                crate::switcher::read_record(vault)
+            };
+            return Switcher::with_parts(
+                Arc::clone(vault),
+                db,
+                tree,
+                Box::new(serat_index::switcher::Corpus::from_index),
+                (Box::new(load), limit),
+            );
+        }
+        Switcher::new(Arc::clone(vault), db, tree)
     }
 
     /// `read_file`. FR-VLT-02.
@@ -2805,40 +2857,6 @@ impl AppState {
         }
     }
 
-    /// The open at launch, on the caller's thread: `--vault`, else the remembered vault
-    /// (task #151). No vault is not an error; a failed open is logged.
-    pub fn open_at_launch(&self) -> LaunchOpen {
-        let (path, remembered) = match &self.boot.vault {
-            Some(path) => (path.clone(), false),
-            None => match self.remembered_at_launch() {
-                Remembered::Opens(path) => (path, true),
-                Remembered::Left(left) => {
-                    return LaunchOpen {
-                        opened: None,
-                        vault_left: Some(left),
-                    };
-                }
-                Remembered::Nothing => return LaunchOpen::default(),
-            },
-        };
-        let root = path.display().to_string();
-        match self.open_vault(OpenVaultArgs { root: root.clone() }) {
-            Ok(opened) => LaunchOpen {
-                opened: Some(opened),
-                vault_left: None,
-            },
-            // The remembered folder went away between the look and the open.
-            Err(IpcError::VaultNotFound { .. }) if remembered => LaunchOpen {
-                opened: None,
-                vault_left: Some(root),
-            },
-            Err(err) => {
-                eprintln!("serat: {root} could not be opened: {err:?}");
-                LaunchOpen::default()
-            }
-        }
-    }
-
     /// `open_last_vault`, *Try again* on the start screen (task #464; FR-VLT-01,
     /// NFR-USE-02, US-01; ADR-0012, ADR-0015): launch's look at the remembered folder and
     /// then the ordinary open, `vault://opened` included. It never switches: once any vault
@@ -2850,25 +2868,24 @@ impl AppState {
     ///
     /// As [`AppState::choose_vault_with`], but for `VaultNotFound`, which is `Ok(None)`.
     pub fn open_last_vault(&self) -> Result<Option<VaultOpened>, IpcError> {
-        // Before `opening`: the look can hang, and closing the window waits for that lock.
+        // Before `opening`: the look and the asking can hang, and closing the window
+        // waits for that lock.
         let Remembered::Opens(path) = self.look_at_remembered() else {
             return Ok(None);
         };
+        let asked = match self.ask_folder(OpenVaultArgs {
+            root: path.display().to_string(),
+        }) {
+            Ok(asked) => asked,
+            Err(IpcError::VaultNotFound { .. }) => return Ok(None),
+            Err(err) => return Err(err),
+        };
         let opening = self.lock_opening();
-        if self.closed_for_exit.load(Ordering::SeqCst)
-            || self.window_destroyed.load(Ordering::SeqCst)
-            || self.vaults_opened.load(Ordering::Relaxed) != 0
-        {
+        if self.window_closing() || self.vaults_opened.load(Ordering::Relaxed) != 0 {
             return Ok(None);
         }
-        let args = OpenVaultArgs {
-            root: path.display().to_string(),
-        };
-        match self.open_vault_guarded(&opening, args, SeratIndexOpen::default()) {
-            Ok(opened) => Ok(Some(opened)),
-            Err(IpcError::VaultNotFound { .. }) => Ok(None),
-            Err(err) => Err(err),
-        }
+        self.open_vault_guarded(&opening, asked, SeratIndexOpen::default(), false)
+            .map(Some)
     }
 
     /// `choose_vault`, with the folder dialog supplied as `pick` (task #151, US-01). The
@@ -2887,29 +2904,31 @@ impl AppState {
         let Some(root) = pick() else {
             return Ok(None);
         };
-        // After the pick, under `opening`: the dialog can outlive the window's close, and a
-        // vault opened once the exit's close has run is never closed cleanly. Such a pick is
-        // a cancel.
+        let asked = self.ask_folder(OpenVaultArgs {
+            root: root.display().to_string(),
+        });
+        // After the pick and the asking, under `opening`: either can outlive the window's
+        // close, and a vault opened once the exit's close has run is never closed cleanly.
+        // Such a pick is a cancel.
         let opening = self.lock_opening();
-        if self.closed_for_exit.load(Ordering::SeqCst)
-            || self.window_destroyed.load(Ordering::SeqCst)
-        {
+        if self.window_closing() {
             return Ok(None);
         }
-        self.open_vault_guarded(
-            &opening,
-            OpenVaultArgs {
-                root: root.display().to_string(),
-            },
-            SeratIndexOpen::default(),
-        )
-        .map(Some)
+        self.open_vault_guarded(&opening, asked?, SeratIndexOpen::default(), false)
+            .map(Some)
     }
 
     /// The window's close or the process exit has closed the vault, under `opening`
     /// (task #151 review): from here a chosen folder is not opened.
     pub(crate) fn mark_closed_for_exit(&self) {
         self.closed_for_exit.store(true, Ordering::SeqCst);
+        self.launch.wake();
+    }
+
+    /// Whether the window's close or the process exit has got as far as the vault. Asked
+    /// under `opening` by every open before it installs anything.
+    fn window_closing(&self) -> bool {
+        self.closed_for_exit.load(Ordering::SeqCst) || self.window_destroyed.load(Ordering::SeqCst)
     }
 
     /// The canonical root of the open vault, if one is open.
@@ -3450,7 +3469,9 @@ impl AppState {
 
     /// Destroy the window once: the first caller to claim it gets `true`.
     pub(crate) fn claim_window_destroy(&self) -> bool {
-        !self.window_destroyed.swap(true, Ordering::SeqCst)
+        let first = !self.window_destroyed.swap(true, Ordering::SeqCst);
+        self.launch.wake();
+        first
     }
 
     fn close_vault_now(&self) {
@@ -3864,6 +3885,10 @@ fn background_index_check(
     }
 }
 
+mod launch;
+pub use launch::{LAUNCH_WAIT, LaunchOpen};
+#[cfg(test)]
+mod launch_tests;
 #[cfg(test)]
 mod switch_flush_tests;
 
@@ -7765,7 +7790,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_close_in_progress_holds_a_vault_switch_until_the_old_vault_is_closed() {
+    fn a_window_close_in_progress_holds_a_vault_switch_and_then_refuses_it() {
         let dir = fixture("flush-race-a");
         let other = fixture("flush-race-a2");
         let (state, seen) = closing_state(&dir);
@@ -7788,17 +7813,13 @@ mod tests {
         );
         let event = seen.lock().expect("seen")[0].clone();
         state.flush_ack(&saved(&event));
-        switching.join().expect("switch").expect("opened");
+        // The switch waited for the close, and finds under the lock that the window is
+        // closing (task #468): nothing is opened behind it.
+        let refused = switching.join().expect("switch");
+        assert!(matches!(refused, Err(IpcError::Io { .. })), "{refused:?}");
         wait_count(&count, 1);
         assert_eq!(count.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            state
-                .vault_root()
-                .map(|r| r.ends_with(other.file_name().unwrap())),
-            Some(true),
-            "the switch completed after the close: B is open"
-        );
-        state.close_vault();
+        assert_eq!(state.vault_root(), None);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&other);
     }
@@ -8317,8 +8338,10 @@ mod tests {
         let at_entry: fn() -> FirstEntry = || Ok(Some(Err(refused())));
         for (name, look) in [("look-open", at_open), ("look-entry", at_entry)] {
             let dir = fixture(name);
-            let state = state_remembering(Some(dir.display().to_string()), Boot::default())
-                .with_open_hooks(answering(look));
+            let state = Arc::new(
+                state_remembering(Some(dir.display().to_string()), Boot::default())
+                    .with_open_hooks(answering(look)),
+            );
             let launch = state.open_at_launch();
             assert!(launch.opened.is_some(), "{name}");
             assert_eq!(launch.vault_left, None, "{name}");
@@ -8341,8 +8364,10 @@ mod tests {
         ];
         for (folder, look) in cases {
             let shown = folder.display().to_string();
-            let state = state_remembering(Some(shown.clone()), Boot::default())
-                .with_open_hooks(answering(look));
+            let state = Arc::new(
+                state_remembering(Some(shown.clone()), Boot::default())
+                    .with_open_hooks(answering(look)),
+            );
             let launch = state.open_at_launch();
             assert!(launch.opened.is_none());
             assert_eq!(launch.vault_left, Some(shown.clone()));
@@ -8372,15 +8397,19 @@ mod tests {
             (Some(shown.clone()), missing),
             (Some(shown.clone()), benchmark),
         ] {
-            let state = state_remembering(remembered, boot).with_open_hooks(answering(|| Ok(None)));
+            let state = Arc::new(
+                state_remembering(remembered, boot).with_open_hooks(answering(|| Ok(None))),
+            );
             let launch = state.open_at_launch();
             assert!(launch.opened.is_none());
             assert_eq!(launch.vault_left, None);
         }
-        let state = state_remembering(Some(shown), Boot::default()).with_open_hooks(OpenHooks {
-            fail_at: Some(FailAt::VaultThread),
-            ..OpenHooks::default()
-        });
+        let state = Arc::new(
+            state_remembering(Some(shown), Boot::default()).with_open_hooks(OpenHooks {
+                fail_at: Some(FailAt::VaultThread),
+                ..OpenHooks::default()
+            }),
+        );
         let launch = state.open_at_launch();
         assert!(launch.opened.is_none());
         assert_eq!(launch.vault_left, None);
@@ -8450,7 +8479,7 @@ mod tests {
     /// empty path, and nothing to try again.
     #[test]
     fn an_empty_remembered_path_is_nothing_remembered() {
-        let state = state_remembering(Some(String::new()), Boot::default());
+        let state = Arc::new(state_remembering(Some(String::new()), Boot::default()));
         let launch = state.open_at_launch();
         assert!(launch.opened.is_none());
         assert_eq!(launch.vault_left, None);
@@ -8518,14 +8547,13 @@ mod tests {
         // The test passes without this wait. It gives a check made before the lock, which
         // is the fault looked for, the time to be made too early.
         std::thread::sleep(Duration::from_millis(200));
+        let asked = state
+            .ask_folder(OpenVaultArgs {
+                root: other.display().to_string(),
+            })
+            .expect("asked");
         let picked = state
-            .open_vault_guarded(
-                &opening,
-                OpenVaultArgs {
-                    root: other.display().to_string(),
-                },
-                SeratIndexOpen::default(),
-            )
+            .open_vault_guarded(&opening, asked, SeratIndexOpen::default(), false)
             .expect("the other folder");
         drop(opening);
         assert!(press.join().expect("pressed").expect("no error").is_none());
@@ -9160,6 +9188,7 @@ mod tests {
             exit_after_ready: false,
             settings_problems: Vec::new(),
             vault_left: None,
+            opening: None,
         };
         wait_ready(&state);
         assert_eq!(

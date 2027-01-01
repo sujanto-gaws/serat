@@ -18,12 +18,13 @@ use tauri::ipc::Channel;
 use crate::ipc::{
     AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
     FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated,
-    IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs, NotLocalList, NotLocalListArgs,
-    NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings, OpenVaultArgs, PaintPoints, Patch,
-    QueryAnswer, QueryArgs, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName,
-    ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
-    SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage,
-    TypeRegistry, UiSettings, UnreadNotesList, UnreadNotesListArgs, VaultOpened, WriteFileArgs,
+    IndexRead, IndexStatus, IpcError, LaunchEnd, LinkResolution, MarkTreeArgs, NotLocalList,
+    NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings, OpenVaultArgs,
+    PaintPoints, Patch, QueryAnswer, QueryArgs, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
+    RefusedName, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SearchArgs, SearchOutcome,
+    SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults,
+    TreeMessage, TypeRegistry, UiSettings, UnreadNotesList, UnreadNotesListArgs, VaultOpened,
+    WriteFileArgs,
 };
 use crate::offload;
 use crate::startup;
@@ -89,6 +90,18 @@ pub async fn open_last_vault(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Option<VaultOpened>, IpcError> {
     state.open_last_vault_off_thread().await
+}
+
+/// `launch_result() -> Result<LaunchEnd, IpcError>`: how the open at launch ended, for a
+/// page whose `BootInfo` has `opening` (task #468). Answers once it has ended, or at once
+/// when another vault has overtaken it. No arguments (ADR-0012).
+///
+/// # Errors
+///
+/// Only if the wait itself failed.
+#[tauri::command]
+pub async fn launch_result(state: State<'_, Arc<AppState>>) -> Result<LaunchEnd, IpcError> {
+    state.launch_result_off_thread().await
 }
 
 /// `read_file(args) -> Result<FileContents, IpcError>`

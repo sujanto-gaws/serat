@@ -698,6 +698,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::open_vault,
             commands::choose_vault,
             commands::open_last_vault,
+            commands::launch_result,
             commands::read_file,
             commands::write_file,
             commands::index_status,
@@ -851,6 +852,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             // `--vault`, else the remembered vault unless its folder is empty or gone
             // (tasks #151, #464); neither under a benchmark flag, and no vault is not an
             // error.
+            // On a thread of its own, waited for for a short time (task #468).
             let launch = state.open_at_launch();
             let (vault_root, vault_id) = match launch.opened {
                 Some(opened) => (Some(opened.root), Some(opened.vault_id)),
@@ -901,6 +903,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
                 exit_after_ready: state.boot.exit_after_ready,
                 settings_problems,
                 vault_left: launch.vault_left,
+                opening: launch.opening,
             })?;
 
             // Our work on the main thread ends here; everything after it until the
@@ -1828,6 +1831,7 @@ mod tests {
                 replaced_with: "system".into(),
             }],
             vault_left: Some("E:/notes".into()),
+            opening: Some("F:/notes".into()),
         })
         .expect("serialise");
         assert!(json.contains("\"vault\":\"D:/vault\""), "{json}");
@@ -1836,6 +1840,7 @@ mod tests {
         assert!(json.contains("\"exit_after_ready\":true"), "{json}");
         assert!(json.contains("\"key\":\"ui.theme\""), "{json}");
         assert!(json.contains("\"vault_left\":\"E:/notes\""), "{json}");
+        assert!(json.contains("\"opening\":\"F:/notes\""), "{json}");
     }
 
     #[test]

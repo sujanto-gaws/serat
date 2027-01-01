@@ -307,6 +307,7 @@ mod tests {
         let expected: BTreeSet<String> = [
             "choose_vault",
             "open_last_vault",
+            "launch_result",
             "read_file",
             "write_file",
             "index_status",

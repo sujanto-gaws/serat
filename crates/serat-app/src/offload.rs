@@ -66,11 +66,11 @@ use std::sync::Arc;
 use crate::ipc::{
     AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
     FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated, IndexRead, IpcError,
-    LinkResolution, NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
-    NoteWarnings, OpenVaultArgs, Patch, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
-    ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SetKeybindingArgs, SetLivePreviewArgs,
-    SetUiThemeArgs, ThemeSetting, TypeRegistry, UiSettings, UnreadNotesList, UnreadNotesListArgs,
-    VaultOpened, WriteFileArgs,
+    LaunchEnd, LinkResolution, NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs,
+    NotePathArgs, NoteWarnings, OpenVaultArgs, Patch, ReadAssetRangeArgs, ReadFileArgs,
+    RebaseBufferArgs, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SetKeybindingArgs,
+    SetLivePreviewArgs, SetUiThemeArgs, ThemeSetting, TypeRegistry, UiSettings, UnreadNotesList,
+    UnreadNotesListArgs, VaultOpened, WriteFileArgs,
 };
 use crate::state::AppState;
 
@@ -128,6 +128,17 @@ impl AppState {
     ) -> Result<Option<VaultOpened>, IpcError> {
         let state = Arc::clone(self);
         blocking(move || state.open_last_vault()).await
+    }
+
+    /// [`AppState::launch_result`] on the blocking pool: it waits for the launch open,
+    /// which can wait for a dead share.
+    ///
+    /// # Errors
+    ///
+    /// Only if the wait itself failed.
+    pub async fn launch_result_off_thread(self: &Arc<Self>) -> Result<LaunchEnd, IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || Ok(state.launch_result())).await
     }
 
     /// [`AppState::retry_index`] on the blocking pool: it waits for `opening`, which a

@@ -276,6 +276,7 @@ mod tests {
             "allow-asset-info",
             "allow-choose-vault",
             "allow-open-last-vault",
+            "allow-launch-result",
             "allow-index-status",
             "allow-mark-first-paint",
             "allow-mark-tree",

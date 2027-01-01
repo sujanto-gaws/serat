@@ -26,7 +26,10 @@
 //!   "no matches". One edge remains across a reload: a straggler from before it, still
 //!   in flight with a higher `seq`, supersedes a new low-`seq` query, which is then
 //!   answered `discarded` and repainted by the user's next keystroke.
-//! * **The frecency record** (`.serat/history.json`): read once at open, updated in
+//! * **The frecency record** (`.serat/history.json`): read once per open, on the worker
+//!   thread before anything else it does, so that an open never waits for the vault's
+//!   folder here (task #468). Until then the switcher answers without it, and what is
+//!   opened meanwhile is counted again on top of it, once. Updated in
 //!   memory at once when a note is reported opened, and written [`HISTORY_DELAY`] after
 //!   the last open (and when the vault closes) through `Vault::update_history`. Losing
 //!   it is safe (C-02): ranking falls back to the lexical rules.
@@ -64,6 +67,37 @@ pub const HISTORY_DELAY: Duration = Duration::from_secs(2);
 pub const RETRY_FIRST: Duration = Duration::from_secs(1);
 /// The longest wait between two tries.
 pub const RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// What reads the frecency record's bytes: [`Vault::read_history`], but for the tests.
+pub(crate) type Loader = Box<dyn Fn(&Vault) -> Option<Vec<u8>> + Send + Sync>;
+
+/// The record is a ranking signal: unreadable or absent reads as empty.
+pub(crate) fn read_record(vault: &Vault) -> Option<Vec<u8>> {
+    vault.read_history().ok().flatten()
+}
+
+/// The frecency record in memory.
+struct Record {
+    history: History,
+    /// The opens counted before the file's record arrived; `None` once it has.
+    early: Option<Vec<(String, i64)>>,
+}
+
+impl Record {
+    fn record_open(&mut self, path: &str, at: i64) {
+        self.history.record_open(path, at);
+        if let Some(early) = &mut self.early {
+            early.push((path.to_owned(), at));
+        }
+    }
+
+    fn loaded(&mut self, bytes: Option<&[u8]>) {
+        self.history = History::from_bytes(bytes);
+        for (path, at) in self.early.take().into_iter().flatten() {
+            self.history.record_open(&path, at);
+        }
+    }
+}
 
 /// What reads a snapshot from the index: [`Corpus::from_index`], but for the tests.
 type Source = Box<dyn Fn(&Path) -> Result<Corpus, IndexError> + Send + Sync>;
@@ -297,7 +331,8 @@ struct Shared {
     wake: Condvar,
     index_corpus: RwLock<Option<Arc<Corpus>>>,
     tree_corpus: Mutex<Option<(u64, Arc<Corpus>)>>,
-    history: Mutex<History>,
+    history: Mutex<Record>,
+    load: Loader,
     gate: Mutex<()>,
     /// Identity for in-flight queries.
     arrivals: AtomicU64,
@@ -337,6 +372,8 @@ impl Drop for Leave<'_> {
 pub struct Switcher {
     shared: Arc<Shared>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The longest [`Switcher::shut_down`] waits for the worker.
+    close_deadline: Duration,
 }
 
 impl std::fmt::Debug for Switcher {
@@ -353,27 +390,45 @@ fn now_ms() -> i64 {
 
 impl Switcher {
     /// A switcher over the index at `db`, with the tree's paths from `tree` for the
-    /// time before the index is `Ready`.
+    /// time before the index is `Ready`. Touches no file: the worker thread loads the
+    /// frecency record.
     ///
     /// # Errors
     ///
     /// Only if the operating system refuses a thread.
     pub fn new(vault: Arc<Vault>, db: PathBuf, tree: Arc<TreePaths>) -> std::io::Result<Arc<Self>> {
-        Self::with_source(vault, db, tree, Box::new(Corpus::from_index))
+        Self::with_parts(
+            vault,
+            db,
+            tree,
+            Box::new(Corpus::from_index),
+            (Box::new(read_record), crate::state::CLOSE_DEADLINE),
+        )
     }
 
+    #[cfg(test)]
     fn with_source(
         vault: Arc<Vault>,
         db: PathBuf,
         tree: Arc<TreePaths>,
         source: Source,
     ) -> std::io::Result<Arc<Self>> {
-        // The record is a ranking signal: unreadable or absent reads as empty.
-        let mut existing: Option<Vec<u8>> = None;
-        let _ = vault.update_history(|old| {
-            existing = old.map(<[u8]>::to_vec);
-            None
-        });
+        let record = (
+            Box::new(read_record) as Loader,
+            crate::state::CLOSE_DEADLINE,
+        );
+        Self::with_parts(vault, db, tree, source, record)
+    }
+
+    /// [`Switcher::new`] with the snapshot, the record's load and the close's limit
+    /// supplied.
+    pub(crate) fn with_parts(
+        vault: Arc<Vault>,
+        db: PathBuf,
+        tree: Arc<TreePaths>,
+        source: Source,
+        (load, close_deadline): (Loader, Duration),
+    ) -> std::io::Result<Arc<Self>> {
         let shared = Arc::new(Shared {
             vault,
             db,
@@ -383,7 +438,11 @@ impl Switcher {
             wake: Condvar::new(),
             index_corpus: RwLock::new(None),
             tree_corpus: Mutex::new(None),
-            history: Mutex::new(History::from_bytes(existing.as_deref())),
+            history: Mutex::new(Record {
+                history: History::from_bytes(None),
+                early: Some(Vec::new()),
+            }),
+            load,
             gate: Mutex::new(()),
             arrivals: AtomicU64::new(0),
             inflight: Mutex::new(Vec::new()),
@@ -397,6 +456,7 @@ impl Switcher {
         Ok(Arc::new(Self {
             shared,
             worker: Mutex::new(Some(worker)),
+            close_deadline,
         }))
     }
 
@@ -542,7 +602,12 @@ impl Switcher {
             .history
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let hits = corpus.query(&args.query, usize::from(args.limit), &history, now_ms());
+        let hits = corpus.query(
+            &args.query,
+            usize::from(args.limit),
+            &history.history,
+            now_ms(),
+        );
         drop(history);
         SwitcherResults {
             seq: args.seq,
@@ -553,6 +618,10 @@ impl Switcher {
     }
 
     /// Stop the worker, writing any frecency not yet written. Idempotent.
+    ///
+    /// Waits for it for at most the close's limit (`CLOSE_DEADLINE`) and then lets it go,
+    /// as the vault thread's stop does: it may be waiting for a folder that does not
+    /// answer (task #468). What it has not written by then it writes if the folder does.
     pub fn shut_down(&self) {
         self.shared.work().stop = true;
         self.shared.wake.notify_all();
@@ -562,6 +631,14 @@ impl Switcher {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
         {
+            let limit = Instant::now() + self.close_deadline;
+            while !worker.is_finished() {
+                if Instant::now() >= limit {
+                    eprintln!("serat: the switcher thread did not stop; detached");
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let _ = worker.join();
         }
     }
@@ -666,6 +743,11 @@ impl Shared {
     }
 
     fn run(&self) {
+        let bytes = (self.load)(&self.vault);
+        self.history
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .loaded(bytes.as_deref());
         loop {
             let (rebuild, opens) = {
                 let mut work = self.work();
@@ -735,6 +817,81 @@ mod tests {
             sidecar: false,
             local: None,
         }
+    }
+
+    /// A switcher whose record's load waits until the returned sender is used.
+    fn held_record(root: &Path) -> (Arc<Switcher>, std::sync::mpsc::Sender<()>) {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let load = move |vault: &Vault| {
+            let _ = held.lock().expect("held").recv();
+            read_record(vault)
+        };
+        let switcher = Switcher::with_parts(
+            Arc::new(Vault::open(root).expect("open")),
+            root.join(".serat/index.db"),
+            Arc::new(TreePaths::default()),
+            Box::new(Corpus::from_index),
+            (Box::new(load), Duration::from_millis(20)),
+        )
+        .expect("switcher");
+        (switcher, release)
+    }
+
+    fn opens_of(record: &[u8], path: &str) -> usize {
+        let record: serde_json::Value = serde_json::from_slice(record).expect("json");
+        record["opens"][path].as_array().map_or(0, Vec::len)
+    }
+
+    // Task #468 (architecture §3.4, point 4; test 9).
+    #[test]
+    fn a_pick_made_before_the_record_arrives_is_counted_once_on_top_of_it() {
+        let dir = crate::test_temp_dir().join(format!("serat-app-record-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".serat")).expect("fixture");
+        let file = dir.join(".serat/history.json");
+        std::fs::write(&file, br#"{"version":1,"opens":{"a.md":[1]}}"#).expect("fixture");
+        let (switcher, release) = held_record(&dir);
+        switcher.note_opened("a.md");
+        let count = |switcher: &Switcher| {
+            let record = switcher.shared.history.lock().expect("record");
+            opens_of(&record.history.to_bytes(), "a.md")
+        };
+        assert_eq!(count(&switcher), 1, "without the file's record");
+        release.send(()).expect("release");
+        while switcher
+            .shared
+            .history
+            .lock()
+            .expect("record")
+            .early
+            .is_some()
+        {
+            std::thread::yield_now();
+        }
+        assert_eq!(count(&switcher), 2);
+        switcher.shut_down();
+        // The shut down has a limit; the write is the worker's and may come after it.
+        while opens_of(&std::fs::read(&file).expect("record"), "a.md") != 2 {
+            std::thread::yield_now();
+        }
+        assert_eq!(count(&switcher), 2);
+    }
+
+    // Task #468 (test 9, the close; test 10).
+    #[test]
+    fn a_held_record_holds_neither_a_query_nor_the_shut_down_and_nothing_is_made() {
+        let dir = crate::test_temp_dir().join(format!("serat-app-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("fixture");
+        let (switcher, release) = held_record(&dir);
+        let answer = switcher.query(&SwitcherQueryArgs {
+            query: String::new(),
+            limit: 5,
+            seq: 1,
+        });
+        assert!(!answer.discarded);
+        switcher.shut_down();
+        assert!(!dir.join(".serat").exists());
+        release.send(()).expect("release");
     }
 
     fn listing(dir: &str, entries: Vec<TreeEntry>) -> TreeOut {
