@@ -20,7 +20,7 @@ const DELAY_MS = 200;
 /** What the stepped clock's own readings may add to a part. */
 const SLACK_MS = 1;
 
-/** The calls before `mark_first_paint` on `main` (ce1e352) with this mock: none may be added. */
+/** The calls before `mark_first_paint` on `main` (85a85b4) with this mock: none may be added. */
 const CALLS_BEFORE_PAINT_ON_MAIN: Record<string, number> = {
   backlinks: 1,
   get_ui_settings: 1,
@@ -28,7 +28,7 @@ const CALLS_BEFORE_PAINT_ON_MAIN: Record<string, number> = {
   mark_tree: 2,
   note_opened: 1,
   open_tree: 1,
-  "plugin:event|listen": 10,
+  "plugin:event|listen": 12,
   read_file: 1,
 };
 
