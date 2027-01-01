@@ -1483,8 +1483,9 @@ function tryLayout(): void {
 /**
  * Applies `transactions`, and keeps what was typed when that throws (#398; NFR-REL-01, FR-EDT-01). Thrown while
  * the view draws, the state has changed and the update listeners have not run: the change is recorded here.
- * Thrown while the new state is computed, nothing was taken: the changes are made again in a plain state. Either
- * way the note goes on as plain text, with its undo history. The error goes on if there is nothing to keep or
+ * Thrown while the new state is computed, nothing was taken: the changes and the selections are made again in a
+ * plain state, else the next key would go in at the old place. Either way the note goes on as plain text, with its
+ * undo history. The error goes on if there is nothing to keep or
  * nothing to fall back to: a transaction made for another text (CodeMirror refuses it), or a plain state that
  * throws too.
  */
@@ -1495,7 +1496,9 @@ function applyTransactions(transactions: readonly Transaction[], target: EditorV
   } catch (error) {
     const taken = target.state !== before;
     const changes = transactions.filter((tr) => tr.docChanged);
-    if (!taken && (changes.length === 0 || transactions[0]!.startState !== before || plainOnly)) throw error;
+    // What the person did and has to see done: a change, or where the caret was put.
+    const kept = transactions.filter((tr) => tr.docChanged || tr.selection);
+    if (!taken && (kept.length === 0 || transactions[0]!.startState !== before || plainOnly)) throw error;
     console.warn("The editor could not show a change; the note is shown as plain text.", error);
     if (taken) {
       if (!suppressChangeTracking && changes.length > 0) recordEdit(transactions);
@@ -1503,7 +1506,7 @@ function applyTransactions(transactions: readonly Transaction[], target: EditorV
       return;
     }
     showPlain(target, before);
-    for (const tr of changes) {
+    for (const tr of kept) {
       // An undo or a redo is asked of the history again: made as a new edit it would leave nothing to redo.
       if (tr.isUserEvent("undo")) undo(target);
       else if (tr.isUserEvent("redo")) redo(target);

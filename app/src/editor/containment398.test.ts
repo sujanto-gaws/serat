@@ -1,7 +1,7 @@
 // #398 (NFR-REL-01, FR-EDT-01; ADR-0016): a throw in the editor that is not the parser's never leaves one note on
 // screen with another's buffer, or text on screen that no save will carry.
 
-import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
+import { insertNewlineAndIndent, redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { StateEffect, StateField, type Transaction } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { mount } from "@vue/test-utils";
@@ -177,6 +177,20 @@ describe("#398 round 2", () => {
         },
       }),
     );
+
+  it("a selection whose new state throws is still set, so Enter and typing go where it was put", async () => {
+    const { view, api, saved, told } = harness();
+    await api.loadNote("one\ntwo\n", "a.md", "h");
+    view.dispatch({ effects: throwsOn((tr) => !!tr.selection && !tr.docChanged) });
+    view.dispatch({ selection: { anchor: 7 }, userEvent: "select.pointer" });
+    expect(view.state.selection.main.head).toBe(7);
+    expect(told()?.shown).toBe(true);
+    insertNewlineAndIndent(view);
+    expect(view.state.doc.toString()).toBe("one\ntwo\n\n");
+    await api.triggerSave();
+    expect(typed(saved)).toEqual([["a.md", ["\n"]]]);
+    expect(undoDepth(view.state)).toBe(1);
+  });
 
   it("a plain state that throws too passes the error on, once", async () => {
     const { view, api } = harness();
