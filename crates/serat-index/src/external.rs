@@ -38,7 +38,7 @@
 //!
 //! [`index_paths`]: Reconciler::index_paths
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound::{Excluded, Included};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -212,6 +212,14 @@ impl Reconciler {
         Ok(())
     }
 
+    /// The paths the writer has as unstored. Each that a round covers gets an operation,
+    /// also where there is neither a file nor a row, or the row already fits: only a
+    /// committed one takes it off the list (#423).
+    fn unstored(&self) -> BTreeSet<String> {
+        let paths = self.writer.status().unstored();
+        paths.iter().map(|path| path.as_str().to_owned()).collect()
+    }
+
     fn reader(&self) -> Result<Leased, IndexError> {
         let conn = Leased::new(&self.db, || schema::open(&self.db))?;
         conn.pragma_update(None, "query_only", true)
@@ -266,6 +274,7 @@ impl Reconciler {
                 .map(|path| Ok((row(&reader, path)?, descendants(&reader, path.as_str())?)))
                 .collect::<Result<Vec<_>, IndexError>>()?
         };
+        let listed = self.unstored();
         let mut flushed = 0;
         // The files this batch has found so far, and what it has removed.
         let mut found: BTreeMap<&str, &VaultPath> = BTreeMap::new();
@@ -277,7 +286,8 @@ impl Reconciler {
             let known = known.filter(|_| !removed.contains(path));
             // Nor can the row vouch for an echo while that removal may be queued.
             let echo = (!removed.contains(path)).then_some(is_echo);
-            match self.submit(source, parser, path, known.as_ref(), echo)? {
+            let is_listed = listed.contains(path.as_str());
+            match self.submit(source, parser, path, known.as_ref(), echo, is_listed)? {
                 Step::Gone(why @ (Gone::Refused | Gone::Other)) => {
                     // It exists and cannot be read now (permissions, a sharing
                     // violation, a symlink, a directory in its place). That is not a
@@ -289,7 +299,12 @@ impl Reconciler {
                     if why == Gone::Refused
                         && let Some(row) = known
                             .as_ref()
-                            .filter(|row| !row.local && row.kind == NoteKind::Note)
+                            // Not online only any more, or a row by name only that a
+                            // listed path is owed again.
+                            .filter(|row| {
+                                row.kind == NoteKind::Note
+                                    && (!row.local || (is_listed && row.never_read()))
+                            })
                     {
                         self.not_readable(path, row.size.max(0).unsigned_abs(), row.mtime)?;
                         outcome.upserted += 1;
@@ -297,7 +312,7 @@ impl Reconciler {
                     continue;
                 }
                 Step::Gone(Gone::NotFound) => {
-                    if known.is_some() || found.contains_key(path.as_str()) {
+                    if known.is_some() || is_listed || found.contains_key(path.as_str()) {
                         gone.push(path.clone());
                     }
                 }
@@ -316,6 +331,12 @@ impl Reconciler {
                 found
                     .range::<str, _>(beneath)
                     .map(|(_, &file)| file.clone()),
+            );
+            // A listed note beneath a directory that went has no row to be found by.
+            gone.extend(
+                listed
+                    .range::<str, _>(beneath)
+                    .filter_map(|below| VaultPath::new(below).ok()),
             );
             // Submitted now, never held back: the writer takes its queue in order, so a
             // removal sent after later reads would undo a save made during them.
@@ -357,6 +378,13 @@ impl Reconciler {
             rows,
             CatchUp::PathsAndMtime,
             &mut scan,
+            self.unstored()
+                .into_iter()
+                .filter(|path| {
+                    path.strip_prefix(dir.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+                })
+                .collect(),
         )?;
         self.finish(outcome)
     }
@@ -404,7 +432,8 @@ impl Reconciler {
             window: Some(window),
             unread_from: None,
         };
-        let outcome = self.compare(source, parser, entries, rows, mode, &mut scan)?;
+        let listed = self.unstored();
+        let outcome = self.compare(source, parser, entries, rows, mode, &mut scan, listed)?;
         let outcome = self.finish(outcome)?;
         // Only here, when every step above succeeded: a catch-up that died part way
         // leaves the window where it was, so the next one looks at the same files again.
@@ -457,12 +486,15 @@ impl Reconciler {
         mut rows: HashMap<String, Row>,
         mode: CatchUp,
         scan: &mut Scan,
+        // The unstored paths in the range of `rows` (rule 2 of #423).
+        mut listed: BTreeSet<String>,
     ) -> Result<Outcome, IndexError> {
         let mut outcome = Outcome::default();
         let mut flushed = 0;
         for entry in entries {
             self.pace(&outcome, &mut flushed)?;
             let known = rows.remove(entry.path.as_str());
+            let is_listed = listed.remove(entry.path.as_str());
             let CatchUp::PathsAndMtime = mode;
             // Before candidacy (ADR-0018 item 7): a file that is not here is never
             // read, the racy window included. Its row is written from the walk's stat.
@@ -473,6 +505,7 @@ impl Reconciler {
                     entry.kind,
                     entry.size,
                     entry.mtime_ms,
+                    is_listed,
                 )?;
                 outcome.absorb(step);
                 continue;
@@ -482,7 +515,8 @@ impl Reconciler {
                 Some(row) => {
                     // A path-only row whose file is back: read it whatever the
                     // stat says.
-                    row.never_read()
+                    is_listed
+                        || row.never_read()
                         || row.set_aside()
                         || row.mtime != entry.mtime_ms
                         || row.size != size_of(entry.size)
@@ -493,14 +527,14 @@ impl Reconciler {
             if !candidate {
                 continue;
             }
-            match self.submit(source, parser, &entry.path, known.as_ref(), None)? {
+            match self.submit(source, parser, &entry.path, known.as_ref(), None, is_listed)? {
                 Step::Gone(gone) => {
                     // Vanished between the walk and the read. A file the walk found
                     // and that exists but cannot be read keeps its row: the walk is
                     // the authority on existence, and a permission error is not a
                     // delete.
                     if gone == Gone::NotFound {
-                        if known.is_some() {
+                        if known.is_some() || is_listed {
                             self.send(IndexOp::Remove {
                                 path: entry.path.clone(),
                             })?;
@@ -538,9 +572,10 @@ impl Reconciler {
                         );
                     } else if gone == Gone::Refused
                         && entry.kind == NoteKind::Note
-                        && !known
-                            .as_ref()
-                            .is_some_and(|row| row.is_not_readable_for(entry.size, entry.mtime_ms))
+                        && (is_listed
+                            || !known.as_ref().is_some_and(|row| {
+                                row.is_not_readable_for(entry.size, entry.mtime_ms)
+                            }))
                     {
                         self.not_readable(&entry.path, entry.size, entry.mtime_ms)?;
                         outcome.upserted += 1;
@@ -549,9 +584,9 @@ impl Reconciler {
                 Step::Done(step) => outcome.absorb(step),
             }
         }
-        // What is left is in the index and not on disk.
-        let mut leftover: Vec<String> = rows.into_keys().collect();
-        leftover.sort();
+        // What is left is in the index, or unstored, and not on disk.
+        let mut leftover = listed;
+        leftover.extend(rows.into_keys());
         for path in leftover {
             if let Ok(path) = VaultPath::new(&path) {
                 // Paced like the walk: a mass delete would otherwise fill the writer's
@@ -584,9 +619,10 @@ impl Reconciler {
         kind: NoteKind,
         size: u64,
         mtime_ms: i64,
+        listed: bool,
     ) -> Result<Outcome, IndexError> {
         let mut outcome = Outcome::default();
-        if known.is_some_and(|row| row.is_path_only_for(kind, size, mtime_ms)) {
+        if !listed && known.is_some_and(|row| row.is_path_only_for(kind, size, mtime_ms)) {
             outcome.unchanged = 1;
         } else {
             self.health.set_round_phase(RoundPhase::Submit);
@@ -638,6 +674,8 @@ impl Reconciler {
         path: &VaultPath,
         known: Option<&Row>,
         is_echo: Option<EchoTest<'_>>,
+        // Unstored: an operation is sent whatever the row says.
+        listed: bool,
     ) -> Result<Step, IndexError> {
         self.health.set_round_phase(RoundPhase::Read);
         let loaded = match source.load(path) {
@@ -651,7 +689,7 @@ impl Reconciler {
                 ..
             }) => {
                 return Ok(Step::Done(
-                    self.path_only(path, known, note_kind, size, mtime_ms)?,
+                    self.path_only(path, known, note_kind, size, mtime_ms, listed)?,
                 ));
             }
             Err(error) => {
@@ -667,6 +705,7 @@ impl Reconciler {
         // The echo is keyed by (path, hash): a copy of a just-saved note at another
         // path carries the same hash and does not match.
         if is_echo.is_some_and(|is_echo| is_echo(path, hash))
+            && !listed
             && self.index_has(path, known, &hash.to_hex(), loaded.meta.kind)?
         {
             outcome.unchanged = 1;
@@ -676,7 +715,7 @@ impl Reconciler {
             known.filter(|row| row.hash == hash.to_hex() && row.kind == loaded.meta.kind)
         {
             outcome.unchanged = 1;
-            if row.mtime != loaded.meta.mtime_ms {
+            if listed || row.mtime != loaded.meta.mtime_ms {
                 self.health.set_round_phase(RoundPhase::Submit);
                 self.send(IndexOp::TouchMtime {
                     path: path.clone(),

@@ -816,3 +816,103 @@ fn a_close_sets_no_unnamed_error_aside() {
         .expect("count");
     assert_eq!(count, 0);
 }
+
+/// A file dated an hour ago, so that no window covers for it.
+fn old_file(f: &Fixture, at: &str, text: &str) -> SystemTime {
+    let then = SystemTime::now() - Duration::from_secs(3_600);
+    f.write(at, text);
+    std::fs::File::options()
+        .write(true)
+        .open(f.root.join(at))
+        .and_then(|file| file.set_modified(then))
+        .expect("mtime");
+    then
+}
+
+fn now_ms() -> i64 {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    i64::try_from(since.expect("epoch").as_millis()).expect("ms")
+}
+
+/// A watcher's round over `paths`, or with none a comparison of the vault.
+fn round(f: &Fixture, paths: Option<&[&str]>) {
+    match paths {
+        Some(paths) => {
+            let paths: Vec<VaultPath> = paths.iter().map(|at| path(at)).collect();
+            Reconciler::new(&f.handle)
+                .index_paths(
+                    &DiskVault::new(&f.root),
+                    &LineParser::default(),
+                    &|_, _| false,
+                    &paths,
+                )
+                .expect("round");
+        }
+        None => f.compare(Some(now_ms())),
+    }
+}
+
+/// TC-225: a note without a row is unstored, and its file is renamed or deleted, or
+/// goes with its folder.
+#[test]
+fn an_unstored_note_whose_file_has_gone_leaves_the_list() {
+    for watched in [true, false] {
+        for (at, then) in [("a.md", Some("b.md")), ("a.md", None), ("dir/a.md", None)] {
+            let f = Fixture::new();
+            std::fs::create_dir(f.root.join("dir")).expect("folder");
+            old_file(&f, at, "# A\n");
+            let faults = f.handle.fault_injector();
+            faults.fail_operations_on(Some(at), CONSTRAINT);
+            round(&f, watched.then_some(&[at][..]));
+            assert!(f.unstored() && f.row(at).is_none());
+            faults.stop_failing();
+
+            let mut paths = vec![at];
+            match then {
+                Some(to) => {
+                    std::fs::rename(f.root.join(at), f.root.join(to)).expect("rename");
+                    paths.push(to);
+                }
+                None if at.contains('/') => {
+                    std::fs::remove_dir_all(f.root.join("dir")).expect("delete");
+                    paths = vec!["dir"];
+                }
+                None => std::fs::remove_file(f.root.join(at)).expect("delete"),
+            }
+            round(&f, watched.then_some(&paths[..]));
+            assert!(!f.unstored(), "{at} {then:?} watched={watched}");
+            if let Some(to) = then {
+                assert!(f.row(to).is_some());
+            }
+        }
+    }
+}
+
+/// TC-225: the file gets back the bytes, size and time its row has.
+#[test]
+fn an_unstored_note_whose_row_fits_again_leaves_the_list() {
+    for watched in [true, false] {
+        let f = Fixture::new();
+        let then = old_file(&f, "a.md", "# A1\n");
+        f.compare(Some(now_ms()));
+        let row = f.row("a.md").expect("row");
+
+        f.write("a.md", "# A2\n");
+        let faults = f.handle.fault_injector();
+        faults.fail_operations_on(Some("a.md"), CONSTRAINT);
+        round(&f, watched.then_some(&["a.md"][..]));
+        assert!(f.unstored());
+        assert_eq!(f.row("a.md"), Some(row.clone()));
+        faults.stop_failing();
+
+        f.write("a.md", "# A1\n");
+        std::fs::File::options()
+            .write(true)
+            .open(f.root.join("a.md"))
+            .and_then(|file| file.set_modified(then))
+            .expect("the time it had");
+        round(&f, watched.then_some(&["a.md"][..]));
+        assert!(!f.unstored(), "watched={watched}");
+        assert_eq!(f.row("a.md"), Some(row));
+    }
+}

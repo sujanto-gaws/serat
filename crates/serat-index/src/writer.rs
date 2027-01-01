@@ -17,7 +17,7 @@
 //! none. A fifth that did would be the signal to redesign rather than to add a return
 //! channel.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -296,6 +296,10 @@ pub struct WriterStatus {
     troubles: Mutex<Troubles>,
     /// What the held batch's last try answered.
     held: Mutex<Option<IndexError>>,
+    /// The notes of which not even the row by name could be stored, until a later
+    /// operation for each is committed (rule 2 of #423). Written by the writer thread;
+    /// the `Reconciler` reads it, and sends an operation for each that a round covers.
+    unstored: Mutex<BTreeSet<VaultPath>>,
 }
 
 /// The failures that have not been followed by a success of their own kind.
@@ -351,6 +355,14 @@ impl WriterStatus {
     #[must_use]
     pub fn damaged(&self) -> bool {
         self.damaged.load(Ordering::SeqCst)
+    }
+
+    /// The paths of the notes that are in no list, as the writer has them now.
+    pub(crate) fn unstored(&self) -> BTreeSet<VaultPath> {
+        self.unstored
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// What has failed and not yet succeeded again.
@@ -1876,9 +1888,6 @@ struct Session {
     /// An operation was set aside and an old row stayed that may look up to date, so
     /// this session marks no comparison complete and no close clean.
     gap: bool,
-    /// The notes of which not even the row by name could be stored, until a later
-    /// operation for each is committed.
-    unstored: HashSet<VaultPath>,
 }
 
 /// A transaction that holds the write lock from its start (#420). Every transaction of
@@ -2139,20 +2148,26 @@ fn note_set_aside(session: &mut Session, batch: &[IndexOp], stored: Stored) {
         );
     }
     session.gap |= stored.gap;
-    if session.unstored.is_empty() && stored.unstored.is_empty() {
+    let mut unstored = session
+        .status
+        .unstored
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if unstored.is_empty() && stored.unstored.is_empty() {
         return;
     }
     for (place, op) in batch.iter().enumerate() {
         if stored.left_out.contains(&place) {
             continue;
         }
-        session.unstored.remove(op.path());
+        unstored.remove(op.path());
         if let IndexOp::Rename { from, .. } = op {
-            session.unstored.remove(from);
+            unstored.remove(from);
         }
     }
-    session.unstored.extend(stored.unstored);
-    let standing = (!session.unstored.is_empty()).then_some(IndexCause::Other);
+    unstored.extend(stored.unstored);
+    let standing = (!unstored.is_empty()).then_some(IndexCause::Other);
+    drop(unstored);
     session.status.trouble(Which::Unstored, standing);
 }
 
