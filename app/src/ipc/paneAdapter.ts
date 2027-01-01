@@ -11,8 +11,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { defaultLinkIpc } from "./linkAdapter";
 import type { Backlink } from "./generated/Backlink";
-import type { IndexRead } from "./generated/IndexRead";
 import type { MarkTreeArgs } from "./generated/MarkTreeArgs";
+import type { IndexRead } from "./generated/IndexRead";
 import type { NotePathArgs } from "./generated/NotePathArgs";
 import type { SearchArgs } from "./generated/SearchArgs";
 import type { SearchOutcome } from "./generated/SearchOutcome";

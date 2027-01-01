@@ -29,6 +29,7 @@ import type { FlushAckArgs } from "./generated/FlushAckArgs";
 import type { IndexChanged } from "./generated/IndexChanged";
 import type { VaultOpened } from "./generated/VaultOpened";
 import type { MarkTreeArgs } from "./generated/MarkTreeArgs";
+import type { PaintPoints } from "./generated/PaintPoints";
 import type { NoteBufferArgs } from "./generated/NoteBufferArgs";
 import type { Patch } from "./generated/Patch";
 import type { RebaseBufferArgs } from "./generated/RebaseBufferArgs";
@@ -243,7 +244,7 @@ export function assetUrl(path: string, windows: boolean): string {
  * Sending the snake_case form silently fails to match the parameter — a bug this
  * file shipped for one revision before catching it against the real branch.
  */
-export interface PaintEvidence {
+export interface PaintEvidence extends PaintPoints {
   /**
    * `PerformancePaintTiming`'s `first-contentful-paint` entry, if the webview
    * recorded one — the browser's own record of when it painted actual content
@@ -466,4 +467,10 @@ export function onIndexChanged(handler: (changed: IndexChanged) => void): Promis
 /** One SQ statement. Rejects with an `IpcError`; run it again on `index://changed`. */
 export function query(args: QueryArgs): Promise<QueryAnswer> {
   return invoke("query", { args });
+}
+
+/** tauri-plugin-opener's `open_url`: hands `url` to the system's browser or mail application. Callers pass only
+ * what `readAddress` returned as a web address (#440; T-09); the capability's scope refuses every other scheme. */
+export function openUrl(url: string): Promise<void> {
+  return invoke("plugin:opener|open_url", { url });
 }

@@ -15,7 +15,7 @@
 // nesting more structure than the reveal rule needs would only be overhead
 // here.
 
-import { Tag, tags } from "@lezer/highlight";
+import { styleTags, Tag, tags } from "@lezer/highlight";
 import type { InlineContext, InlineParser, MarkdownConfig } from "@lezer/markdown";
 
 import { closeOfLink } from "@/editor/linkText";
@@ -157,6 +157,8 @@ export const seratTags = {
   blockRef: Tag.define("blockRef"),
   field: Tag.define("field"),
   footnoteRef: Tag.define("footnoteRef", tags.link),
+  /** An address that is itself the link: bare, or in `<..>` (#440). */
+  bareUrl: Tag.define("bareUrl", tags.url),
 };
 
 /** The one `MarkdownExtension` this module exports — pass it to
@@ -171,6 +173,7 @@ export const seratInlineSyntax: MarkdownConfig = {
     { name: "SeratField", style: seratTags.field },
     { name: "SeratFootnoteRef", style: seratTags.footnoteRef },
   ],
+  props: [styleTags({ "Link/URL Image/URL LinkReference/URL": tags.url, "*/URL": seratTags.bareUrl, "*/Autolink": seratTags.bareUrl })],
   parseInline: [wikiLinkAndEmbed, highlight, blockRef, inlineField, footnoteRef],
 };
 
