@@ -32,7 +32,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { SaveOutcome } from "@/editor/buffer";
 import CodeMirrorEditor, { type FollowLinkTarget } from "@/editor/CodeMirrorEditor.vue";
 import type { VaultOpened } from "@/ipc/generated/VaultOpened";
-import { chooseVault, createFolder, indexStatus, isIpcError, onExternalChange, onIndexStatus, onVaultOpened, writeFile } from "@/ipc/client";
+import { chooseVault, createFolder, indexStatus, isIpcError, onExternalChange, onIndexStatus, onVaultOpened, openLastVault, writeFile } from "@/ipc/client";
 import { installNativeMenuPolicy } from "@/nativeMenu";
 import { describeCreateError, noteFileName, type CreateRequest } from "@/tree/createEntry";
 import { childPath } from "@/tree/treeModel";
@@ -44,6 +44,8 @@ import { CommandRegistry, COMMANDS_KEY, type Command } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { notCounted } from "@/refused/unreadText";
 import { escapeUntrusted } from "@/refused/refusedText";
+import StartScreen from "@/start/StartScreen.vue";
+import { noteHadVault, readHadVault, STILL_EMPTY, type StartState } from "@/start/startState";
 import PlainTextNote from "@/save/PlainTextNote.vue";
 import SaveFailureNotice from "@/save/SaveFailureNotice.vue";
 import {
@@ -1067,6 +1069,64 @@ const bootRead = ref(false);
 /** US-01: no vault is open (launch without one, or after a failed open, #103). */
 const noVault = computed(() => bootRead.value && (store.vaultRoot === null || !store.vaultOpen));
 
+// --- The start screen (ui/screens/start-screen.md; task #464) --------------
+
+/** The folder launch left alone. `BootInfo` says it again after a reload, whatever has happened since. */
+const vaultLeft = window.__SERAT_BOOT__?.vault_left ?? null;
+const hadVault = ref(readHadVault());
+// `sync`: a vault announced and dropped again in the same turn (a failed open) has been open too.
+watch(
+  () => store.vaultId !== null || store.vaultRoot !== null,
+  (has) => {
+    if (!has) return;
+    hadVault.value = true;
+    noteHadVault();
+  },
+  { immediate: true, flush: "sync" },
+);
+/** This load may follow a reload over a vault that is open, which `BootInfo` does not name: nothing is shown
+ * until `index_status` has answered. */
+const awaitingStatus = ref(!window.__SERAT_BOOT__?.vault && (hadVault.value || vaultLeft !== null));
+const startState = computed<StartState | null>(() => {
+  if (!noVault.value || awaitingStatus.value) return null;
+  return vaultLeft && !hadVault.value ? { kind: "left", path: vaultLeft } : { kind: "plain" };
+});
+const checkingLast = ref(false);
+const lastVaultSaid = ref("");
+
+/** *Try again*. It does not hold up *Open vault…*: the look can hang on a dead share, and the backend never
+ * switches vaults for it. `null` says "still empty" only if the page still has no vault. */
+async function tryLastVault(): Promise<void> {
+  if (checkingLast.value) return;
+  checkingLast.value = true;
+  lastVaultSaid.value = "";
+  const before = store.vaultId;
+  try {
+    const opened = await openLastVault();
+    if (opened) {
+      adoptOpened(opened);
+      treeRef.value?.reopen();
+    } else if (noVault.value) {
+      lastVaultSaid.value = STILL_EMPTY;
+    }
+  } catch (e) {
+    reportFailedOpen(e, before);
+  } finally {
+    checkingLast.value = false;
+  }
+}
+
+/** An open answered `Err`. `before` is the vault id from before it was asked. */
+function reportFailedOpen(e: unknown, before: string | null): void {
+  // `Err` after `vault://opened` means the window has no vault open (#103): reset, then drop every event.
+  if (store.vaultId !== before) {
+    resetForNewVault();
+    store.openFailed();
+    treeRef.value?.clear(); // no vault: the old vault's rows must not sit under "No vault open"
+  }
+  store.setMark(`could not open the vault: ${JSON.stringify(e)}`);
+}
+
 /** #80's rule: the editor closes any buffer of the previous vault BEFORE the new id is adopted. */
 function resetForNewVault(): void {
   ++openSeq;
@@ -1130,6 +1190,7 @@ async function askStatus(): Promise<void> {
     // Late subscribers catch up by the next event.
   } finally {
     askingStatus = false;
+    awaitingStatus.value = false;
   }
 }
 
@@ -1178,13 +1239,7 @@ async function openVaultDialog(): Promise<void> {
       showSwitchRefusal(editorRef.value?.switchRefusal() ?? null);
       return;
     }
-    // `Err` after `vault://opened` means the window has no vault open (#103): reset, then drop every event.
-    if (store.vaultId !== before) {
-      resetForNewVault();
-      store.openFailed();
-      treeRef.value?.clear(); // no vault: the old vault's rows must not sit under "No vault open"
-    }
-    store.setMark(`could not open the vault: ${JSON.stringify(e)}`);
+    reportFailedOpen(e, before);
   } finally {
     endSwitchWait();
     openingVault = false;
@@ -1666,10 +1721,14 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       />
     </aside>
     <div class="editor-column" @focusin="hide()" @pointerdown="hide()">
-      <div v-if="noVault" class="no-vault" data-testid="no-vault">
-        <p>No vault open</p>
-        <button type="button" data-testid="no-vault-open" @click="openVaultDialog()">Open vault…</button>
-      </div>
+      <StartScreen
+        v-if="startState"
+        :state="startState"
+        :checking="checkingLast"
+        :said="lastVaultSaid"
+        @open="openVaultDialog()"
+        @retry="tryLastVault"
+      />
       <OnlineOnlyPane
         v-if="hydration.pane"
         ref="onlineOnlyRef"

@@ -4,7 +4,7 @@ Serves: FR-VLT-01, NFR-USE-02, US-01 (tasks #151, #464). Design basis: architect
 
 ## The last vault was not opened (#464)
 
-**Not built.** At launch Serat leaves the remembered folder alone when it is empty or cannot be found, which usually means that its drive is not connected. Saying only `No vault open` would invite the person to pick that same empty folder, which opens it. So in this one case the screen says what happened, in the `ui` family, as one column of at most 36em in the middle of the editor column, text aligned left:
+At launch Serat leaves the remembered folder alone when it is empty or cannot be found, which usually means that its drive is not connected. Saying only `No vault open` would invite the person to pick that same empty folder, which opens it. So in this one case the screen says what happened, in the `ui` family, as one column of at most 36em in the middle of the editor column, text aligned left:
 
 | Order | What | Words |
 |---|---|---|
@@ -19,6 +19,6 @@ Serves: FR-VLT-01, NFR-USE-02, US-01 (tasks #151, #464). Design basis: architect
 - **The path is not cut.** It wraps anywhere and can be selected, because the person has to recognise the drive and the folder. It follows the file-name rule of `search-panel.md`, inside `<bdi>`.
 - **Keyboard.** Focus starts on `Try again`, then `Tab` goes to `Open vault…`. `Enter` or `Space` presses. No new command or chord; `Open vault…` stays in the palette. `Try again` is described (`aria-describedby`) by items 1 to 3, so that a screen reader says why it is there.
 - **Narrow.** The column takes the width there is, with `space.5` padding; the buttons wrap onto two lines.
-- **After any vault has been open in this window,** the screen is the plain one again, also after a reload: the page notes in `sessionStorage` that it has had a vault and then ignores `vault_left`. If the storage cannot be used, it goes by this load alone.
+- **After any vault has been open in this window,** the screen is the plain one again, also after a reload: the page notes in `sessionStorage` that it has had a vault and then ignores `vault_left`. If the storage cannot be used, it goes by this load alone. With that note, or with `vault_left`, this load may follow a reload over a vault that is open, so the editor column stays empty until `index_status` has answered.
 
 **What serat-app has to say.** One field, `BootInfo.vault_left: Option<String>`: the remembered path that launch did not open for this reason, absent otherwise. It does not say whether the folder is empty or gone, since the words and the advice are the same. A folder that answers with an error is not left: it is opened, and its index state explains it. The page cannot send a path (ADR-0012), so `Try again` needs one command with no arguments, `open_last_vault() -> Option<VaultOpened>`: launch's own check and then the open, `None` if the folder is still empty or cannot be found, and also once any vault has been opened, since it never switches.

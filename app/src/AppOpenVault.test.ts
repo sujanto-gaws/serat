@@ -73,6 +73,7 @@ async function paletteRow(wrapper: ReturnType<typeof mount>) {
 describe("vault.open in the palette", () => {
   it("is listed with no chord and available both with a vault open and with none", async () => {
     for (const boot of [{ vault: "/a", vault_id: "A" }, {}]) {
+      window.sessionStorage.clear();
       window.__SERAT_BOOT__ = { ...boot, open: null, exit_after_ready: false } as never;
       const wrapper = mount(App, { global: { plugins: [createPinia()] }, attachTo: document.body });
       await flushPromises();
@@ -102,6 +103,7 @@ describe("the No vault open empty state", () => {
     await flushPromises();
     expect(withVault.find('[data-testid="no-vault"]').exists()).toBe(false);
     withVault.unmount();
+    window.sessionStorage.clear(); // another window, not a reload
 
     window.__SERAT_BOOT__ = { open: null, exit_after_ready: false } as never;
     const wrapper = mount(App, { global: { plugins: [createPinia()] }, attachTo: document.body });
