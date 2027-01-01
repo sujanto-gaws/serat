@@ -83,8 +83,8 @@ fn invoke<W: AsRef<tauri::Webview<tauri::test::MockRuntime>>>(
     )
 }
 
-/// The real context: `capabilities/default.json` and the app manifest. In one place,
-/// because the macro may be expanded only once in a program.
+/// The real context: `capabilities/default.json` and the app manifest. In one place, so
+/// that every test uses the same context.
 fn context() -> tauri::Context<tauri::test::MockRuntime> {
     tauri::generate_context!()
 }
@@ -95,6 +95,14 @@ fn context() -> tauri::Context<tauri::test::MockRuntime> {
 /// string that settled the ADR, not a paraphrase of it.
 fn is_acl_rejection(err: &Value) -> bool {
     err.as_str().is_some_and(|s| s.contains("not allowed"))
+}
+
+/// A plugin command that exists and that the webview was not granted. A command that
+/// does not exist is "not allowed" too, but names no permission, so a renamed command
+/// would otherwise pass without being checked.
+fn is_ungranted(err: &Value, plugin: &str) -> bool {
+    let named = format!("Permissions associated with this command: {plugin}:allow-");
+    is_acl_rejection(err) && err.as_str().is_some_and(|s| s.contains(&named))
 }
 
 #[test]
@@ -431,12 +439,11 @@ fn every_dialog_plugin_command_is_refused_to_the_webview() {
         "index_status was refused: {status:?}"
     );
 
+    // The plugin's commands are these three: `ask` and `confirm` are `message`.
     for cmd in [
         "plugin:dialog|open",
         "plugin:dialog|save",
         "plugin:dialog|message",
-        "plugin:dialog|ask",
-        "plugin:dialog|confirm",
     ] {
         // On a thread with a bounded wait: if the grant ever lets the call through, the
         // plugin command really runs under the mock runtime and waits for a dialog nobody
@@ -458,7 +465,7 @@ fn every_dialog_plugin_command_is_refused_to_the_webview() {
             });
         let err = answer.expect_err(&format!("{cmd} must be refused to the webview"));
         assert!(
-            is_acl_rejection(&err),
+            is_ungranted(&err, "dialog"),
             "{cmd} was not refused by the ACL layer: {err}"
         );
     }
@@ -468,12 +475,14 @@ fn every_dialog_plugin_command_is_refused_to_the_webview() {
 #[cfg(target_os = "linux")]
 const OPENED: &str = "SERAT_TEST_OPENED";
 
-/// Task #463 (NFR-SEC-01, FR-EDT-03, US-03; ADR-0017, T-09): what the webview may have the
+/// Task #463 (NFR-SEC-01, FR-EDT-02; ADR-0017, T-09): what the webview may have the
 /// opener plugin open, asked through Tauri's own permission check and the plugin's scope.
 ///
 /// Nothing is really opened. The calls run in a child process of this test whose `PATH`
 /// holds only a stand-in `xdg-open`, which writes down what it is given; so an allowed
-/// call is seen to arrive, and a refusal that stops working starts no other program.
+/// call is seen to arrive, and a refusal that stops working starts no other program. The
+/// child's session bus points nowhere, so that revealing a file, which goes over D-Bus and
+/// not through `PATH`, reaches no real file manager either.
 /// Linux only: macOS opens through an absolute path, which no `PATH` replaces.
 #[cfg(target_os = "linux")]
 #[test]
@@ -502,6 +511,10 @@ fn the_opener_grant_admits_the_web_and_refuses_the_rest() {
         ])
         .env("PATH", dir.path())
         .env(OPENED, dir.path().join("opened"))
+        // Set, not removed: without it `zbus` may try the default socket.
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        // Building the window makes a data folder for the application.
+        .env("XDG_DATA_HOME", dir.path())
         .output()
         .expect("the child runs");
     let out = String::from_utf8_lossy(&child.stdout);
@@ -554,7 +567,7 @@ fn opener_calls(opened: &std::path::Path) {
         ),
     ] {
         let err = invoke(&webview, cmd, args).expect_err(cmd);
-        assert!(is_acl_rejection(&err), "{cmd}: {err}");
+        assert!(is_ungranted(&err, "opener"), "{cmd}: {err}");
     }
 
     let allowed = [
