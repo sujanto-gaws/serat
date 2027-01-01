@@ -48,6 +48,13 @@ if (!Range.prototype.getClientRects) {
 const BOM = "\uFEFF";
 const NOTE = `${BOM}# Title\n\nbody\n`;
 
+/** Unmounted after each test: an editor left mounted keeps its save clocks running into the tests behind it. */
+const mounted: { unmount(): void }[] = [];
+afterEach(() => {
+  for (const wrapper of mounted.splice(0)) wrapper.unmount();
+  document.body.innerHTML = "";
+});
+
 type Api = {
   loadNote(t: string, p: string, h: string): Promise<boolean>;
   insertAtCursor(t: string): boolean;
@@ -74,6 +81,7 @@ async function open(text: string, more: Partial<EditorIpcAdapter> = {}) {
     ...more,
   };
   const wrapper = mount(CodeMirrorEditor, { props: { ipc }, attachTo: document.body });
+  mounted.push(wrapper);
   const api = wrapper.vm as unknown as Api;
   await api.loadNote(text, "a.md", "h0");
   const host = wrapper.find(".cm-editor-host").element as HTMLElement;
@@ -146,10 +154,6 @@ const expectMarkFirst = (view: EditorView, rest: string) => expect(doc(view)).to
 const at = (view: EditorView, anchor: number, head = anchor) => view.dispatch({ selection: { anchor, head } });
 
 describe("#428: every way of changing the start of the note", () => {
-  afterEach(() => {
-    document.body.innerHTML = "";
-  });
-
   it.each([
     ["paste at the start", (v: EditorView) => paste(v, "new "), "new # Title\n\nbody\n"],
     ["select all, paste", (v: EditorView) => (selectAll(v), paste(v, "new")), "new"],
@@ -320,9 +324,6 @@ describe("#428: every way of changing the start of the note", () => {
 // The review of the first round: a mark that is text stays text, a second mark never lands beside the note's own,
 // and the ways an edit can reach the start of the note that the first round did not cover.
 describe("#428: other marks, and other ways to the start", () => {
-  afterEach(() => {
-    document.body.innerHTML = "";
-  });
   const MID = `${BOM}a\nb\nc${BOM}d\n`;
 
   it.each([

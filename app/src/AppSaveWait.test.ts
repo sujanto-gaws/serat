@@ -1122,6 +1122,39 @@ describe("a save refused because the file changed on disk", () => {
     expect(sent("choose_vault")).toHaveLength(1);
   });
 
+  it("a difference that never comes: the switch waits 5 s and no longer, and does not call the note unwritable", async () => {
+    replies.save_patch = () => Promise.reject(STALE_A);
+    question();
+    await start();
+    await type("!");
+    await openVault();
+    await idle(4999);
+    expect(lines()).toContain(LINE);
+    await idle(1);
+    expect(panel().text()).toContain("It is not saved yet");
+    expect(panel().text()).not.toContain("Serat could not save it");
+    expect(sent("choose_vault")).toHaveLength(0);
+  });
+
+  it("a difference that never comes: a close is answered at once, as not saved", async () => {
+    replies.save_patch = () => Promise.reject(STALE_A);
+    question();
+    await start();
+    await type("!");
+    await idle(1000);
+    for (const handler of handlers.get("app://closing")!) handler({ payload: { vault_id: "A", deadline_ms: 2000, attempt: 1 } });
+    await idle();
+    expect(sent("flush_ack")).toEqual([expect.objectContaining({ saved: false })]);
+  });
+
+  it("a merge ends the line with *Compare*", async () => {
+    disk.set("a.md", "a\nb");
+    await refused();
+    await report({ kind: "changed", base_hash: "h0", new_hash: "h9", edits: [{ from: { line: 0, col: 0 }, to: { line: 0, col: 1 }, insert: "X" }], whole: false });
+    expect(editor().getText()).toBe("X\nb!");
+    expect(at("save-blocked").exists()).toBe(false);
+  });
+
   it("a difference that never comes: the switch says it waits, and *Stay* gives it up", async () => {
     replies.save_patch = () => Promise.reject(STALE_A);
     question();

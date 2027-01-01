@@ -140,7 +140,7 @@ describe("search is behind", () => {
     ["a file changed on disk", () => editor().vm.$emit("save-blocked", true), () => editor().vm.$emit("save-blocked", false)],
   ];
   /** Sets one of the strip's "not saved" lines as the app holds it: each is reached only through a chain of saves. */
-  const holds = (name: "keptMark" | "notOpened", value: unknown) => () => {
+  const holds = (name: "keptMark" | "notOpened" | "waitShown", value: unknown) => () => {
     (wrapper.vm.$ as unknown as { setupState: Record<string, unknown> }).setupState[name] = value;
   };
   lines.push(

@@ -578,11 +578,13 @@ async function handleChange(b: EditorBuffer, change: Extract<ExternalChange, { k
 
 /** Resolves `true` when the answer shows the file is there, `false` when it is not or nothing was learnt. */
 /** The question about the difference that is out for a buffer, so that a vault switch can wait for its answer. */
-const asking = new WeakMap<EditorBuffer, Promise<unknown>>();
+const diffQuestions = new WeakMap<EditorBuffer, Promise<unknown>>();
+/** How long a switch waits for that answer: one that never comes holds nothing up. */
+const QUESTION_WAIT_MS = 5_000;
 function requestFreshDiff(b: EditorBuffer, askAgain = true): Promise<boolean> {
   const asked = askFreshDiff(b, askAgain);
-  asking.set(b, asked);
-  const over = (): void => void (asking.get(b) === asked && asking.delete(b));
+  diffQuestions.set(b, asked);
+  const over = (): void => void (diffQuestions.get(b) === asked && diffQuestions.delete(b));
   void asked.then(over, over);
   return asked;
 }
@@ -989,7 +991,8 @@ function notSavedCause(): NotSavedCause | null {
   if (conflict.value !== null) return "conflict";
   if (b.isSaving) return "pending";
   if (b.matchesBase) return null;
-  return b.lastSaveFailed ? "unwritable" : "pending";
+  // Refused, and the disk not yet asked why: nothing says the note cannot be written.
+  return b.lastSaveFailed && !(b.isStale && diffQuestions.has(b)) ? "unwritable" : "pending";
 }
 
 /** Every `app://closing` is answered, whatever vault it names: only the open vault is closed, so the question is
@@ -1304,9 +1307,12 @@ async function unsafeToClose(givenUp: () => boolean = () => false): Promise<{ pa
     await saveAll(givenUp).catch(() => false);
     // A save refused as stale is explained only once the disk has been asked (#411): the cause is read after
     // that, and what the answer merged is saved as anything unsent is.
-    const asked = asking.get(b);
+    const asked = diffQuestions.get(b);
     if (asked && !givenUp()) {
-      await asked.catch(() => undefined);
+      let limit: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<void>((resolve) => (limit = setTimeout(resolve, QUESTION_WAIT_MS)));
+      await Promise.race([asked.catch(() => undefined), late]);
+      clearTimeout(limit);
       if (!givenUp() && !b.isStale) await saveAll(givenUp).catch(() => false);
     }
     markDirty();

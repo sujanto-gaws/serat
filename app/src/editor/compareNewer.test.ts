@@ -464,7 +464,7 @@ describe("*Compare* on the card while the file keeps changing", () => {
     expect(h.text()).toBe("NEWEST");
   });
 
-  it("nothing is opened for a conflict that was merged meanwhile", async () => {
+  it("nothing is read or opened for a conflict that was merged meanwhile", async () => {
     const h = await card();
     let answer!: (c: ExternalChange) => void;
     vi.mocked(h.ipc.requestExternalDiff).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve as never)));
@@ -475,6 +475,7 @@ describe("*Compare* on the card while the file keeps changing", () => {
     expect(h.at("external-conflict").exists()).toBe(false);
     answer(changed("h0", "h2", "THEIRS"));
     await flush();
+    expect(h.ipc.readFile).not.toHaveBeenCalled();
     expect(h.at("external-compare").exists()).toBe(false);
     expect(h.at("external-conflict").exists()).toBe(false);
     expect(h.api.getText()).toBe("MINE\ntwo\nnew three");
