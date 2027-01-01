@@ -133,7 +133,7 @@ const NOT_OPENED = "not opened: the current note has changes that could not be s
 // The "not saved" lines have their own place on the strip, so no other message can take one down
 // (editor.md, "Saving and the status strip"). Each holds until the open note's text is safe.
 /** What the last failed save said, and what the system said of it (the panel's alone). */
-const saveFailure = ref<{ text: string; system: string | null } | null>(null);
+const saveFailure = ref<{ text: string; system: string | null; changedOnDisk?: boolean } | null>(null);
 /** The "back, but not saved" line: a note that came back and could not take the unsaved text. */
 const keptMark = ref<string | null>(null);
 /** Another note was asked for and this one could not be saved first. */
@@ -145,7 +145,8 @@ const lostSaves = ref<string[]>([]);
 const lostSaveSaid = ref("");
 /** The open note's lines on the strip, in the spec's order. */
 const failureLines = computed(() =>
-  [saveFailure.value?.text ?? null, keptMark.value, notOpened.value ? NOT_OPENED : null].filter((line) => line !== null),
+  // While `Not saved — file changed on disk` stands, it says the same and has the action (editor.md, "The not-saved line").
+  [saveBlocked.value && saveFailure.value?.changedOnDisk ? null : (saveFailure.value?.text ?? null), keptMark.value, notOpened.value ? NOT_OPENED : null].filter((line) => line !== null),
 );
 
 /** A refused vault switch (editor.md): its line in the not-saved item, with what to do. */
@@ -403,6 +404,14 @@ const updatedExternally = ref(false);
 let updatedTimer: ReturnType<typeof setTimeout> | null = null;
 /** The persistent "Not saved - file changed on disk" line (editor.md, StaleHash sequencing). */
 const saveBlocked = ref(false);
+watch(saveBlocked, async (blocked) => {
+  // No notice on the note announces this case: said once per failure episode.
+  if (blocked) return void (saveFailureSaid.value = NOT_SAVED_SAID);
+  // The line goes with its button: focus that was on it returns to what is open.
+  if (!document.activeElement?.closest('[data-testid="blocked-compare"]')) return;
+  await nextTick();
+  focusWhatIsOpen();
+});
 
 function onExternalMerged(): void {
   updatedExternally.value = true;
@@ -1818,6 +1827,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         // Only a buffer with unsaved edits saves, and reopening keeps such a buffer: the editor itself asks
         // for the difference, then merges it or puts the choice on the note.
         showSaveFailure("not saved: changed on disk since it was read — your text is kept; see the notice on the note");
+        saveFailure.value!.changedOnDisk = true;
       } else {
         showSaveFailure(`not saved: ${saveErrorReason(outcome.error)}`);
       }
@@ -2022,7 +2032,8 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <!-- In the index state's place while it is behind (#423): "index: ready" would read as all is well. -->
     <SearchBehind
       :cause="store.behind"
-      :unsaved="failureLines.length > 0 || saveBlocked || switchRefused !== null"
+      :unsaved="failureLines.length > 0 || saveBlocked || switchRefused !== null || waitShown !== null"
+      :pending="waitShown !== null && lostSaves.length === 0 && failureLines.length === 0 && !saveBlocked"
       :state-text="store.indexStatusText"
       :timings="[store.paintLine, store.usableLine]"
       @focus-fallback="focusAfterRetry"

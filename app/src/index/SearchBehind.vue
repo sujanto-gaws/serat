@@ -20,6 +20,8 @@ const props = defineProps<{
   cause: BehindCause | null;
   /** A `not saved` line stands on the strip: no line about the saved notes is then added. */
   unsaved: boolean;
+  /** The line is a save that is waited for, and nothing has failed: its dot is the strip's. */
+  pending?: boolean;
   /** The index state's own text: it holds that text's place while `unsaved`. */
   stateText: string;
   /** The developer timings, after the words in the `title` (as on the index state). */
@@ -109,7 +111,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
     >
       <h2 id="behind-panel-title">{{ text.SEARCH_MAY_MISS }}</h2>
       <p v-if="unsaved" data-testid="behind-unsaved">
-        <span class="index-behind-dot" aria-hidden="true"></span>{{ text.BEHIND_UNSAVED }}
+        <span class="index-behind-dot" :class="{ pending }" aria-hidden="true"></span>{{ text.BEHIND_UNSAVED }}
       </p>
       <p>{{ text.BEHIND_BODY }}</p>
       <p data-testid="behind-cause">{{ text.BEHIND_CAUSE[cause] }}</p>
@@ -160,5 +162,8 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", onPointerDown,
   vertical-align: middle;
   border-radius: 50%;
   background: var(--serat-accent-error);
+}
+.index-behind-dot.pending {
+  background: var(--serat-unsaved-dot);
 }
 </style>

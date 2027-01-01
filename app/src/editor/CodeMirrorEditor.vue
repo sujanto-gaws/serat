@@ -248,7 +248,8 @@ function markDeleted(): void {
   // The deletion ends the conflict and closes the compare view, so that neither covers its notice (#434).
   conflict.value = null;
   comparing.value = null;
-  notice.value = "This note was deleted on disk. Your text is kept; save to recreate it.";
+  flash.value = null;
+  blocked.value = false; // the notice says where the text stands: nothing of a refused save is left to compare
 }
 
 /** How many deletions have been lifted, to know of a recreation that came during a call. */
@@ -259,9 +260,13 @@ function liftDeletion(): void {
   if (!deleted.value) return;
   lifts += 1;
   deleted.value = false;
-  notice.value = null;
+  flash.value = null;
 }
-const notice = ref<string | null>(null);
+/** A passing message in the notice’s place. */
+const flash = ref<string | null>(null);
+const DELETED_NOTICE = "This note was deleted on disk. Your text is kept; save to recreate it.";
+/** The deletion’s notice is read off the state, so that no passing message can take its place (#411). */
+const notice = computed(() => (deleted.value ? DELETED_NOTICE : flash.value));
 /** The conflict notice folded into a brass dot (`Esc` on the focused card); the conflict stays pending. */
 const minimised = ref(false);
 /** The in-place diff (the "Comparing" state of external-change-notice.md). */
@@ -307,6 +312,10 @@ const blocked = ref(false);
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
 watch(blocked, (v) => emit("save-blocked", v));
+// A conflict explains the refusal: the *Not saved* line with its *Compare* is for when nothing does.
+watch(conflict, (c) => {
+  if (c) blocked.value = false;
+});
 watch(
   conflict,
   (c) => {
@@ -346,10 +355,10 @@ watch(minimised, (folded) => {
 /** A short status line that clears itself (confirmations, "disk matches again"). */
 function flashNotice(text: string): void {
   if (noticeTimer) clearTimeout(noticeTimer);
-  notice.value = text;
+  flash.value = text;
   noticeTimer = setTimeout(() => {
     noticeTimer = null;
-    if (notice.value === text) notice.value = null;
+    if (flash.value === text) flash.value = null;
   }, NOTICE_MS);
 }
 
@@ -485,7 +494,7 @@ async function register(b: EditorBuffer): Promise<void> {
       if (!b.matchesBase) {
         // serat-app holds no bytes of this base, so there is no difference to ask for: the user chooses.
         conflict.value = { change: null, newHash: file.hash };
-        notice.value = null;
+        flash.value = null;
         return;
       }
       // Nothing unsaved: the file's text is taken in place, outside the undo history.
@@ -568,7 +577,16 @@ async function handleChange(b: EditorBuffer, change: Extract<ExternalChange, { k
 }
 
 /** Resolves `true` when the answer shows the file is there, `false` when it is not or nothing was learnt. */
-async function requestFreshDiff(b: EditorBuffer, askAgain = true): Promise<boolean> {
+/** The question about the difference that is out for a buffer, so that a vault switch can wait for its answer. */
+const asking = new WeakMap<EditorBuffer, Promise<unknown>>();
+function requestFreshDiff(b: EditorBuffer, askAgain = true): Promise<boolean> {
+  const asked = askFreshDiff(b, askAgain);
+  asking.set(b, asked);
+  const over = (): void => void (asking.get(b) === asked && asking.delete(b));
+  void asked.then(over, over);
+  return asked;
+}
+async function askFreshDiff(b: EditorBuffer, askAgain: boolean): Promise<boolean> {
   const sent = b.baseHash;
   let answer: ExternalChange | null;
   try {
@@ -589,7 +607,7 @@ async function requestFreshDiff(b: EditorBuffer, askAgain = true): Promise<boole
       // serat-app no longer holds the base bytes: no guess, conflict path (§2).
       conflict.value = { change: null, newHash: current };
       return true;
-    } else if (b.isStale) {
+    } else if (b.isStale && conflict.value === null) {
       // The request failed outright after a refused save: nothing explains the refusal, so say so
       // (persistently) rather than sit at "Unsaved" with no indication (editor.md, StaleHash).
       blocked.value = true;
@@ -652,11 +670,12 @@ function applyChange(b: EditorBuffer, change: Extract<ExternalChange, { kind: "c
       emit("external-merged", { path: b.path });
       break;
     case "conflict":
-      notice.value = null;
+      flash.value = null;
       raiseConflict(b, { change, newHash: change.new_hash });
       return;
   }
   conflict.value = null;
+  blocked.value = false; // the difference is in the text: the refusal is explained
   markDirty();
   if (b.isDirty) scheduleAutosave();
 }
@@ -1283,6 +1302,13 @@ async function unsafeToClose(givenUp: () => boolean = () => false): Promise<{ pa
     // and refuse only if that fails.
     cancelSaveTimers();
     await saveAll(givenUp).catch(() => false);
+    // A save refused as stale is explained only once the disk has been asked (#411): the cause is read after
+    // that, and what the answer merged is saved as anything unsent is.
+    const asked = asking.get(b);
+    if (asked && !givenUp()) {
+      await asked.catch(() => undefined);
+      if (!givenUp() && !b.isStale) await saveAll(givenUp).catch(() => false);
+    }
     markDirty();
     if (givenUp()) resumeSaveTimers();
   }
@@ -1725,7 +1751,7 @@ async function loadNote(
       // A deletion reported during this load's own flush is newer than what was written: it stays, with its notice.
       if (deletions === reported) {
         deleted.value = false;
-        notice.value = null;
+        flash.value = null;
       }
       comparing.value = null;
       blocked.value = false;
@@ -1750,7 +1776,7 @@ async function loadNote(
   held = [];
   conflict.value = null;
   deleted.value = false;
-  notice.value = null;
+  flash.value = null;
   comparing.value = null;
   blocked.value = false;
   replaceState(text);
@@ -1787,7 +1813,7 @@ function closeNote(): void {
   held = [];
   conflict.value = null;
   deleted.value = false;
-  notice.value = null;
+  flash.value = null;
   comparing.value = null;
   blocked.value = false;
   queries.reset(); // the next vault may hold the same path and text

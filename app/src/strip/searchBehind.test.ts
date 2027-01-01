@@ -174,6 +174,33 @@ describe("search is behind", () => {
     });
   });
 
+  it("TC-234: a save that is waited for counts as a not-saved line, with its own dot, until the wait goes", async () => {
+    await open();
+    await status({ behind: "locked" });
+    await toggle().trigger("click");
+    const wait = { line: "vault not switched yet: still saving a.md", words: [], button: "Stay in this vault", seq: 1, focus: false };
+    holds("waitShown", wait)();
+    await flushPromises();
+    expect(toggle().element.parentElement!.classList).toContain("index-behind-short");
+    expect(paragraphs()).toEqual([UNSAVED, SECOND, CAUSES.locked]);
+    expect(panel().text()).not.toContain("does not harm");
+    const dot = () => panel().get('[data-testid="behind-unsaved"] .index-behind-dot').classes();
+    expect(dot()).toContain("pending");
+    // A save that is blocked besides: something has failed, and the dot says so.
+    editor().vm.$emit("save-blocked", true);
+    await flushPromises();
+    expect(dot()).not.toContain("pending");
+    editor().vm.$emit("save-blocked", false);
+    editor().vm.$emit("save-outcome", io as never);
+    await flushPromises();
+    expect(dot()).not.toContain("pending");
+    editor().vm.$emit("save-outcome", written as never);
+    holds("waitShown", null)(); // *Stay*
+    await flushPromises();
+    expect(toggle().element.parentElement!.classList).not.toContain("index-behind-short");
+    expect(paragraphs()).toEqual([SECOND, CAUSES.locked, SAFE]);
+  });
+
   it("TC-234: changes lost with a closed vault leave the line about the saved notes, and the strip's words whole", async () => {
     await open();
     await status({ behind: "locked" });

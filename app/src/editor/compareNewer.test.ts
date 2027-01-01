@@ -435,3 +435,48 @@ describe("an older answer does not wipe out a newer change already reported", ()
     expect(h.held()).toBe(true);
   });
 });
+
+// The two paths of *Compare* on the notice that the review of #434 found untested.
+describe("*Compare* on the card while the file keeps changing", () => {
+  /** A card whose difference is asked for again at *Compare*: `hold` keeps the next answer of `command`. */
+  async function card() {
+    const h = await harness();
+    h.view.dispatch({ changes: { from: 0, to: 3, insert: "MINE" } });
+    await h.send(changed("h0", "h2", "THEIRS"));
+    return h;
+  }
+
+  it("a change reported while the newer text is read is what the card then offers", async () => {
+    const h = await card();
+    let read!: () => void;
+    vi.mocked(h.ipc.requestExternalDiff).mockRejectedValueOnce(stale("h2")).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(h.ipc.readFile).mockImplementationOnce(() => {
+      const answer = { path: "a.md", text: h.file.text(), hash: h.file.now.hash, mtime_ms: 0, bytes: 0 };
+      return new Promise((resolve) => (read = () => resolve(answer)));
+    });
+    await h.press("compare");
+    // Reported against another base than the buffer's: it is asked about, and that answer does not come.
+    await h.change("NEWEST", "h3", "h1");
+    read();
+    await flush();
+    await h.press("compare-close");
+    await h.press("take-theirs");
+    expect(h.text()).toBe("NEWEST");
+  });
+
+  it("nothing is opened for a conflict that was merged meanwhile", async () => {
+    const h = await card();
+    let answer!: (c: ExternalChange) => void;
+    vi.mocked(h.ipc.requestExternalDiff).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve as never)));
+    await h.press("compare");
+    // A later change on another line only: it merges with what was typed, and the card goes.
+    Object.assign(h.file.now, { word: "one", hash: "h3" });
+    await h.send({ ...(changed("h0", "h3", "one") as Extract<ExternalChange, { kind: "changed" }>), edits: [{ from: { line: 2, col: 0 }, to: { line: 2, col: 0 }, insert: "new " }] });
+    expect(h.at("external-conflict").exists()).toBe(false);
+    answer(changed("h0", "h2", "THEIRS"));
+    await flush();
+    expect(h.at("external-compare").exists()).toBe(false);
+    expect(h.at("external-conflict").exists()).toBe(false);
+    expect(h.api.getText()).toBe("MINE\ntwo\nnew three");
+  });
+});

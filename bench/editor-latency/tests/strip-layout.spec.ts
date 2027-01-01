@@ -2177,6 +2177,28 @@ const allNotSaved = (page: Page) =>
   );
 const uncut = (page: Page, selector: string) => page.locator(selector).evaluate((e) => e.scrollWidth <= e.clientWidth);
 
+// A save that is waited for counts as a `not saved` line (#441, #423): both short forms show whole at 400px.
+test("search behind beside a save that is waited for: `Still saving` and `Search behind` are both whole at 400px", async ({ page }) => {
+  await serve(page, "hang", 400);
+  await page.locator(".cm-line").first().click();
+  await page.keyboard.type("x");
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("Open vault");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("save-failure-panel")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await fallBehind(page);
+  await expect(page.locator(".save-failure-short")).toHaveText("Still saving");
+  await expect(page.locator(".index-behind .index-off-short")).toHaveText("Search behind");
+  for (const part of [".save-failure-short", ".index-behind .index-off-short"]) {
+    await expect(page.locator(part)).toBeVisible();
+    expect(await uncut(page, part), part).toBe(true);
+    const box = (await page.locator(part).boundingBox())!;
+    expect(box.x, part).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width, part).toBeLessThanOrEqual(400);
+  }
+});
+
 // `clean`: nothing unsaved, the full words. `notsaved` and `all` (changed on disk): "Search behind" at every width.
 for (const scenario of ["clean", "notsaved", "all"] as const) {
   test(`search behind: the item is never cut and takes nothing from a not-saved line (${scenario})`, async ({ page }) => {

@@ -1020,3 +1020,118 @@ describe("a followed link and the waiting save", () => {
     expect(sent("read_file").map((a) => a["path"])).not.toContain("c.md");
   });
 });
+
+// Task #411 (NFR-REL-01, NFR-USE-02, FR-VLT-04, US-06; ADR-0015, ADR-0016; editor.md, "The not-saved line"): a save
+// refused because the file changed. Unsaved text always has something standing that says so, and one line, not two.
+describe("a save refused because the file changed on disk", () => {
+  const STALE_A = { kind: "stale_hash", path: "a.md", current_hash: "h9" };
+  const report = async (payload: object) => {
+    for (const handler of handlers.get("note://external-change")!) handler({ payload: { vault_id: "A", path: "a.md", ...payload } });
+    await idle();
+  };
+  const notice = () => (at("external-notice").exists() ? at("external-notice").text() : "");
+  const compare = () => at("blocked-compare");
+  const spokenFailure = () => at("save-failure-live").text();
+  /** The difference question, answered when the test says. */
+  function question() {
+    const q = { answer: (_: unknown) => {}, refuse: (_: unknown) => {} };
+    replies.request_external_diff = () =>
+      new Promise((resolve, reject) => {
+        q.answer = resolve;
+        q.refuse = reject;
+      });
+    return q;
+  }
+  async function refused(diff?: () => Promise<unknown>) {
+    replies.save_patch = () => Promise.reject(STALE_A);
+    replies.request_external_diff = diff ?? (() => Promise.reject({ kind: "io", path: "a.md", message: "x" }));
+    await start();
+    await type("!");
+    await idle(1000);
+  }
+
+  it("with no difference to show: the line with *Compare* alone, and said once", async () => {
+    await refused();
+    expect(at("save-blocked").exists()).toBe(true);
+    expect(at("save-failure-toggle").exists()).toBe(false);
+    expect(spokenFailure()).toBe("Not saved. The status bar says why.");
+  });
+
+  it("once a conflict explains it, the line with *Compare* goes and the card\u2019s line is back", async () => {
+    await refused();
+    await report({ kind: "changed", base_hash: "h0", new_hash: "h9", edits: [{ from: { line: 0, col: 0 }, to: { line: 0, col: 1 }, insert: "X" }, { from: { line: 0, col: 1 }, to: { line: 0, col: 1 }, insert: "Y" }], whole: false });
+    expect(at("external-conflict").exists()).toBe(true);
+    expect(at("save-blocked").exists()).toBe(false);
+    expect(lines()).toContain("see the notice on the note");
+  });
+
+  it("then deleted: the deletion\u2019s notice stands and nothing of *Compare* is left, with the focus back", async () => {
+    await refused();
+    (compare().element as HTMLElement).focus();
+    await report({ kind: "deleted" });
+    expect(at("save-blocked").exists()).toBe(false);
+    expect(notice()).toContain("deleted on disk");
+    expect(editor().getView().hasFocus).toBe(true);
+    await idle(10_000);
+    expect(notice()).toContain("deleted on disk");
+  });
+
+  it("a passing message cannot take the deletion\u2019s place", async () => {
+    await refused();
+    await report({ kind: "deleted" });
+    replies.read_file = () => Promise.reject({ kind: "not_found", path: "a.md" });
+    await (editor() as unknown as { compareWithDisk(): Promise<void> }).compareWithDisk();
+    await idle();
+    expect(notice()).toContain("deleted on disk");
+    await idle(10_000);
+    expect(notice()).toContain("deleted on disk");
+  });
+
+  it("a vault switch waits for the difference before it names a cause: a conflict", async () => {
+    replies.save_patch = () => Promise.reject(STALE_A);
+    const q = question();
+    await start();
+    await type("!");
+    await openVault();
+    await idle(400);
+    expect(panelOpen()).toBe(false); // nothing is refused while the question is out
+    q.refuse(STALE_A);
+    await idle();
+    expect(panel().text()).toContain("Choose a version in the notice on the note");
+    expect(panel().text()).not.toContain("Serat could not save it");
+    expect(sent("choose_vault")).toHaveLength(0);
+  });
+
+  it("a difference that merges lets the switch go on, with the merged text saved", async () => {
+    let refusals = 1;
+    replies.save_patch = (args: never) => {
+      if (refusals-- > 0) return Promise.reject(STALE_A);
+      const { path, patches } = args as { path: string; patches: Patch[] };
+      apply(path, patches);
+      return Promise.resolve(answered(path));
+    };
+    const q = question();
+    disk.set("a.md", "a\nb");
+    await start();
+    await type("!");
+    await openVault();
+    disk.set("a.md", "X\nb");
+    q.answer({ kind: "changed", vault_id: "A", path: "a.md", base_hash: "h0", new_hash: "h9", edits: [{ from: { line: 0, col: 0 }, to: { line: 0, col: 1 }, insert: "X" }], whole: false });
+    await idle();
+    expect(disk.get("a.md")).toBe("X\nb!");
+    expect(sent("choose_vault")).toHaveLength(1);
+  });
+
+  it("a difference that never comes: the switch says it waits, and *Stay* gives it up", async () => {
+    replies.save_patch = () => Promise.reject(STALE_A);
+    question();
+    await start();
+    await type("!");
+    await openVault();
+    await idle(2000);
+    expect(lines()).toContain(LINE);
+    await stay();
+    expect(sent("choose_vault")).toHaveLength(0);
+    expect(editor().getText()).toBe("a!");
+  });
+});
