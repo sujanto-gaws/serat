@@ -636,8 +636,9 @@ pub struct BootInfo {
     /// does not answer at once*). `vault`, `vault_id`, `open` and `vault_left` are then
     /// absent, and the front end asks `launch_result`. Display only.
     ///
-    /// Never set if nothing was to be opened, or under a benchmark flag. Ignored, like
-    /// `vault_left`, once a vault has been open in this window.
+    /// Never set if nothing was to be opened, or under a benchmark flag. Not updated after
+    /// launch, and **not** ignored like `vault_left` once a vault has been open: the front
+    /// end asks on every load, and `launch_result` knows whether this is out of date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub opening: Option<String>,
@@ -1649,7 +1650,7 @@ pub const OPEN_LAST_VAULT_COMMAND: &str = "open_last_vault";
 ///
 /// Serves NFR-PRF-01, FR-VLT-01, NFR-USE-02 (US-01; task #468; **not built**). Waits, off the
 /// webview's thread, until the open at launch has ended, and says how. Asked only if
-/// `BootInfo::opening` is there, once per page load, after the page listens to
+/// `BootInfo::opening` is there, once on every page load, after the page listens to
 /// [`VAULT_OPENED_EVENT`]. **Takes no arguments** (ADR-0012).
 ///
 /// The answer is worked out when it is given: once another vault has been announced it is

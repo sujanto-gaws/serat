@@ -71,7 +71,8 @@ vault_left?: string,
  * does not answer at once*). `vault`, `vault_id`, `open` and `vault_left` are then
  * absent, and the front end asks `launch_result`. Display only.
  *
- * Never set if nothing was to be opened, or under a benchmark flag. Ignored, like
- * `vault_left`, once a vault has been open in this window.
+ * Never set if nothing was to be opened, or under a benchmark flag. Not updated after
+ * launch, and **not** ignored like `vault_left` once a vault has been open: the front
+ * end asks on every load, and `launch_result` knows whether this is out of date.
  */
 opening?: string, };
