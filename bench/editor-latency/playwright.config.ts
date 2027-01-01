@@ -51,6 +51,12 @@ export default defineConfig({
     // Task #369: theme-switch cost and the first frame's ground colour, about 30 s. Report only.
     { name: "theme", testMatch: /theme-cost\.spec\.ts/, use: chromiumUse },
     // Task #410: the crowded status strip's layout, on the committed bundle. Gates (ci.yml job strip-layout).
-    { name: "strip", testMatch: /strip-layout\.spec\.ts/, use: chromiumUse },
+    // Task #370: the type warning bar's layout runs with it, so that the same CI job holds it.
+    { name: "strip", testMatch: /(strip-layout|type-warnings)\.spec\.ts/, use: chromiumUse },
+    // Task #219, TC-247: where the page's start-up points are, on the committed bundle.
+    { name: "points", testMatch: /startup-points\.spec\.ts/, use: chromiumUse },
+    // Tasks #439, #440: following a link with real mouse gestures, on the committed bundle. No timing is asserted.
+    // Gates (ci.yml job strip-layout).
+    { name: "follow", testMatch: /follow-link\.spec\.ts/, use: chromiumUse },
   ],
 });

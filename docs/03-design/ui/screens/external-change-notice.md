@@ -61,7 +61,7 @@ Serves FR-VLT-05, NFR-REL-01, NFR-USE-02; ADR-0016. When `Keep mine`, `Take thei
 
 ## The file changes again while the comparison is open (#434)
 
-Serves FR-VLT-05, NFR-REL-01, NFR-USE-02; ADR-0008, ADR-0016. **Not built** (`app/src/editor`).
+Serves FR-VLT-05, NFR-REL-01, NFR-USE-02; ADR-0008, ADR-0016. **Built** (#434) in `app/src/editor`; checked in Chromium only, not in WebView2, WKWebView or WebKitGTK.
 
 **The view keeps the text it shows and holds the choices.** It never swaps text under a reader. It applies when the disk's hash is no longer that of the text in the *On disk* column, and the difference still conflicts, or the view is the one opened from the `Not saved` line.
 

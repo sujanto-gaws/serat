@@ -34,7 +34,10 @@ import "@/hydrate/onlineEmbed.css";
 import type { Text } from "@codemirror/state";
 import { onBeforeUnmount, ref, watch } from "vue";
 
+import { addressTooltip, readAddress } from "@/editor/address";
+import { clickFollowed, describeLink, keyboardFocus, type FollowHost } from "@/editor/follow";
 import { chunkMarkdownSource, renderMarkdownToFragment } from "@/editor/preview";
+import { plainHeadingText } from "@/overlays/headingTarget";
 import { mountEmbed, probeEmbed, type MountedEmbed } from "@/hydrate/onlineEmbed";
 
 const props = defineProps<{
@@ -48,6 +51,10 @@ const props = defineProps<{
   /** ms after the last change before a re-render starts (§9.3: 150ms). */
   debounceMs?: number;
   embeds?: PreviewEmbeds;
+  /** Where to stand after the next render: the top, or the heading or block a followed link names. */
+  place?: { subpath: string | null } | null;
+  /** For the tooltips of wikilinks. */
+  links?: FollowHost;
 }>();
 
 const emit = defineEmits<{
@@ -90,6 +97,14 @@ async function decorateEmbed(span: HTMLElement, token: number): Promise<void> {
 const idleSchedule: (cb: () => void) => void =
   typeof requestIdleCallback === "function" ? (cb) => requestIdleCallback(cb) : (cb) => setTimeout(cb, 0);
 
+function asWritten(chunk: string): DocumentFragment {
+  const fragment = document.createDocumentFragment();
+  const source = document.createElement("pre");
+  source.textContent = chunk;
+  fragment.append(source);
+  return fragment;
+}
+
 async function renderNow(input: string | Text): Promise<void> {
   const token = ++renderToken;
   const source = typeof input === "string" ? input : input.toString();
@@ -97,20 +112,42 @@ async function renderNow(input: string | Text): Promise<void> {
   if (!host) return;
 
   const chunks = chunkMarkdownSource(source);
-  const rendered = await Promise.all(chunks.map((chunk) => renderMarkdownToFragment(chunk)));
+  // A part that cannot be rendered is shown as it is written, and the rest of the note is drawn.
+  const rendered = await Promise.all(chunks.map((chunk) => renderMarkdownToFragment(chunk).catch(() => asWritten(chunk))));
   if (token !== renderToken || !container.value) {
     return; // superseded by a later render, or unmounted mid-flight
   }
   releaseEmbeds();
   host.innerHTML = "";
+  // The place is looked for in this render only, and not once a newer source is waiting for its own.
+  const drawing = sources;
   let index = 0;
   const appendNext = (): void => {
     if (token !== renderToken || !container.value) return;
     if (index >= rendered.length) return;
     const spans = Array.from(rendered[index].querySelectorAll<HTMLElement>("[data-embed-placeholder]"));
+    const anchors = Array.from(rendered[index].querySelectorAll("a"));
     container.value.appendChild(rendered[index]);
     for (const span of spans) void decorateEmbed(span, token);
+    // A dragged link would be a drag of its address, not a selection from where it was pressed.
+    for (const a of anchors) {
+      a.draggable = false;
+      // Over whatever title the note wrote: what is shown is what would be handed to the system.
+      if (a.getAttribute("data-external") !== "true") continue;
+      const address = readAddress(a.getAttribute("href") ?? "");
+      a.removeAttribute("title");
+      try {
+        if (address.kind === "web") a.title = addressTooltip(address.href);
+      } catch {
+        /* a hint that fails costs the hint, not the rest of the note */
+      }
+    }
     index += 1;
+    const whole = index >= rendered.length;
+    if (drawing === sources) {
+      if (whole) stale = false;
+      standAtPlace(whole);
+    }
     if (index < rendered.length) {
       idleSchedule(appendNext);
     }
@@ -118,7 +155,48 @@ async function renderNow(input: string | Text): Promise<void> {
   appendNext();
 }
 
+let pendingPlace: { subpath: string | null } | null = null;
+/** The pane does not show the current source yet: a place is looked for once it does. */
+let stale = true;
+/** Counts the sources given. */
+let sources = 0;
+watch(
+  () => props.place,
+  (place) => (pendingPlace = place ?? null),
+  { immediate: true },
+);
+
+/** Stands at the place asked for. With the whole note `rendered`, a place it does not have is forgotten, so that
+ * later typing scrolls nothing. */
+function standAtPlace(rendered: boolean): void {
+  const host = container.value;
+  if (!host || !pendingPlace) return;
+  const { subpath } = pendingPlace;
+  if (subpath === null) {
+    host.scrollTop = 0;
+    pendingPlace = null;
+    return;
+  }
+  const fold = (text: string): string => plainHeadingText(text).replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const found = subpath.startsWith("^")
+    ? [...host.querySelectorAll("p, li, td")].find((el) => el.textContent?.trimEnd().endsWith(subpath))
+    : [...host.querySelectorAll("h1, h2, h3, h4, h5, h6")].find((el) => fold(el.textContent ?? "") === fold(subpath.split("#").pop()!));
+  found?.scrollIntoView?.({ block: "center" });
+  if (found || rendered) pendingPlace = null;
+}
+// A jump within the note renders nothing.
+watch(
+  () => props.place,
+  () => {
+    // Another note is still to be drawn: what is in the pane is the old one.
+    if (props.place?.subpath != null && !stale) standAtPlace(true);
+  },
+  { flush: "post" },
+);
+
 function scheduleRender(source: string | Text): void {
+  stale = true;
+  sources += 1;
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
     void renderNow(source);
@@ -137,6 +215,17 @@ onBeforeUnmount(() => {
   releaseEmbeds();
 });
 
+let down: MouseEvent | null = null;
+
+/** A held `↵` on a focused link would click it again and again. */
+function onContainerKey(event: KeyboardEvent): void {
+  if (event.repeat && event.key === "Enter") event.preventDefault();
+}
+
+function onContainerDown(event: MouseEvent): void {
+  down = event;
+}
+
 function onContainerClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null;
   const anchor = target?.closest("a");
@@ -144,24 +233,69 @@ function onContainerClick(event: MouseEvent): void {
   // Never let the webview navigate on a rendered link, of any kind
   // (§9.3) — every anchor click is prevented unconditionally, then routed
   // by data attribute. `auxclick` (middle/other buttons) is intercepted
-  // too: it would otherwise open the href in a new webview window. Only a
-  // primary click activates a link.
+  // too: it would otherwise open the href in a new webview window.
   event.preventDefault();
-  if (event.type === "auxclick" || event.button !== 0) return;
+  const from = down;
+  down = null;
+  // Only a primary click opens: not with Shift or Alt, not the second of a double click, not after a drag.
+  if (event.type === "auxclick" || event.button !== 0 || event.shiftKey || event.altKey || event.detail > 1) return;
+  if (event.detail > 0 && from && Math.hypot(event.clientX - from.clientX, event.clientY - from.clientY) > 4) return;
   const wikilinkTarget = anchor.getAttribute("data-wikilink");
   if (wikilinkTarget !== null) {
+    if (event.detail > 0) clickFollowed();
     emit("wikilink-click", wikilinkTarget);
     return;
   }
-  if (anchor.getAttribute("data-external") === "true") {
-    const href = anchor.getAttribute("href");
-    if (href) emit("external-link-click", href);
-  }
+  // A dropped address left only its kind: any other scheme, or a Markdown link to a note (#437), which an
+  // in-page `#` link of the note's own is too.
+  const external = anchor.getAttribute("data-external");
+  const dropped = anchor.getAttribute("data-refused") ?? (external === "false" ? "path" : null);
+  const stand = dropped === null ? null : dropped === "scheme" ? "refused:" : "#";
+  const address = external === "true" ? anchor.getAttribute("href") : stand;
+  if (!address) return;
+  if (event.detail > 0) clickFollowed();
+  emit("external-link-click", address);
+}
+
+/** A web link that has the keyboard shows its address. */
+function onContainerFocus(event: FocusEvent): void {
+  onContainerPoint(event);
+  const anchor = event.target as Element;
+  if (anchor.getAttribute("data-external") !== "true" || !keyboardFocus(anchor)) return;
+  const address = readAddress(anchor.getAttribute("href") ?? "");
+  if (address.kind === "web") props.links?.focused(address.href);
+}
+
+function onContainerBlur(event: FocusEvent): void {
+  if ((event.target as Element).getAttribute("data-external") === "true") props.links?.focused(null);
+}
+
+/** A wikilink says where it leads when it is pointed at or focused. */
+function onContainerPoint(event: Event): void {
+  const anchor = (event.target as Element | null)?.closest?.("a[data-wikilink]") as HTMLAnchorElement | null;
+  if (!anchor || !props.links) return;
+  const target = anchor.getAttribute("data-wikilink")!;
+  void describeLink(props.links, { kind: "wiki", target, isEmbed: false }).then((told) => {
+    if (!told) return;
+    anchor.title = told.text;
+    anchor.style.cursor = told.opens ? "" : "text";
+  });
 }
 
 defineExpose({ renderNow: () => renderNow(props.source) });
 </script>
 
 <template>
-  <div ref="container" class="serat-preview serat-prose" data-testid="serat-preview" @click="onContainerClick" @auxclick="onContainerClick"></div>
+  <div
+    ref="container"
+    class="serat-preview serat-prose"
+    data-testid="serat-preview"
+    @mousedown="onContainerDown"
+    @click="onContainerClick"
+    @keydown="onContainerKey"
+    @auxclick="onContainerClick"
+    @mouseover="onContainerPoint"
+    @focusin="onContainerFocus"
+    @focusout="onContainerBlur"
+  ></div>
 </template>

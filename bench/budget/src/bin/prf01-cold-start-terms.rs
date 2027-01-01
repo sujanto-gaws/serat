@@ -15,9 +15,16 @@
 //! ```text
 //! cargo run --release -p budget --bin prf01-cold-start-terms
 //! ```
+//!
+//! `--split` (task #219, TC-248) takes, in turn, 20 starts of Serat as here, 20 on a copy
+//! of the vault with its index built (report only) and 20 of an empty page
+//! (`prf01-empty-page`, built beforehand), and also prints what `S_shell` and `S_settle`
+//! are made of. The tables above them are of the first kind only. `--split --out <file>` writes one file that holds the whole
+//! run, with no path, user name or note name in it. Reported only (ADR-0019).
 
 use std::process::ExitCode;
 
+use budget::split::Context;
 use budget::{Samples, ensure_vault, median_duration};
 use std::time::Duration;
 
@@ -45,25 +52,80 @@ fn report_line(name: &str, xs: &[f64]) {
     );
 }
 
+/// Say why, and end. With `--split` the last line holds no path, so it can be sent on.
+fn failed(split_wanted: bool, why: &str) -> ExitCode {
+    eprintln!("prf01-cold-start-terms: {why}");
+    if split_wanted {
+        eprintln!("{}", budget::split::reason_line(why));
+    }
+    ExitCode::FAILURE
+}
+
+/// The series could not be taken. Without `--split`, an application that is not built is
+/// exit 3 and no verdict, as for the other jobs that drive it (TC-149).
+fn not_taken(split_wanted: bool, why: &str) -> ExitCode {
+    if !split_wanted && let Some(code) = budget::subject::absent_app_exit(why) {
+        return code;
+    }
+    failed(split_wanted, why)
+}
+
+/// `--split` and `--out <file>`.
+fn options(
+    mut args: impl Iterator<Item = String>,
+) -> Result<(bool, Option<std::path::PathBuf>), String> {
+    let (mut split, mut out) = (false, None);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--split" => split = true,
+            "--out" => out = Some(args.next().ok_or("--out needs a file")?.into()),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    if out.is_some() && !split {
+        return Err("--out is only for --split".to_owned());
+    }
+    Ok((split, out))
+}
+
 fn main() -> ExitCode {
+    let (split_wanted, out) = match options(std::env::args().skip(1)) {
+        Ok(o) => o,
+        Err(e) => return failed(true, &e),
+    };
+    // A file from an earlier run must not be mistaken for this one's.
+    if let Some(out) = &out {
+        let _ = std::fs::remove_file(out);
+        let _ = std::fs::remove_file(out.with_extension("part"));
+    }
     let vault = match ensure_vault("20k") {
         Ok(v) => v,
-        Err(e) => {
-            eprintln!("prf01-cold-start-terms: {e}");
-            return ExitCode::FAILURE;
-        }
+        Err(e) => return failed(split_wanted, &e),
     };
 
     let iterations = 20;
-    let traces = match budget::subject::cold_start_traces(&vault.path, iterations) {
-        Ok(t) => t,
-        Err(e) => {
-            if let Some(code) = budget::subject::absent_app_exit(&e) {
-                return code;
+    let mut context = split_wanted.then(|| Context::detect("20k", &vault.digest));
+    let mut series = budget::split::Series::default();
+    let taken = if split_wanted {
+        let ready = || {
+            if let Some(context) = &mut context {
+                context.before = budget::split::environment_now();
             }
-            eprintln!("prf01-cold-start-terms: {e}");
-            return ExitCode::FAILURE;
-        }
+        };
+        budget::split::run_series(&vault.path, iterations, ready).map(|taken| {
+            series = taken;
+            series
+                .turns
+                .iter()
+                .filter_map(|t| t.serat.clone())
+                .collect()
+        })
+    } else {
+        budget::subject::cold_start_traces(&vault.path, iterations)
+    };
+    let traces: Vec<_> = match taken {
+        Ok(t) => t,
+        Err(e) => return not_taken(split_wanted, &e),
     };
 
     let mut p_load = vec![];
@@ -197,15 +259,59 @@ fn main() -> ExitCode {
         );
     }
 
-    let out_path = std::env::temp_dir().join("prf01-cold-start-terms.jsonl");
-    let body = raw_lines.join("\n") + "\n";
-    match std::fs::write(&out_path, &body) {
-        Ok(()) => println!("  raw per-run terms  {}", out_path.display()),
-        Err(e) => eprintln!(
-            "prf01-cold-start-terms: could not write {}: {e}",
-            out_path.display()
-        ),
+    // The owner's run leaves one file, the one it asks for.
+    if !split_wanted {
+        let out_path = std::env::temp_dir().join("prf01-cold-start-terms.jsonl");
+        let body = raw_lines.join("\n") + "\n";
+        match std::fs::write(&out_path, &body) {
+            Ok(()) => println!("  raw per-run terms  {}", out_path.display()),
+            Err(e) => eprintln!(
+                "prf01-cold-start-terms: could not write {}: {e}",
+                out_path.display()
+            ),
+        }
+    }
+
+    if let Some(context) = &mut context {
+        context.after = budget::split::environment_now();
+        print!("{}", budget::split::text(&series));
+        if let Some(out) = out {
+            let doc = budget::split::document(context, &series);
+            let body = serde_json::to_string_pretty(&doc).unwrap_or_else(|_| doc.to_string());
+            // Written beside and then renamed: there is a whole file or none.
+            let partial = out.with_extension("part");
+            if let Err(e) =
+                std::fs::write(&partial, body + "\n").and_then(|()| std::fs::rename(&partial, &out))
+            {
+                let _ = std::fs::remove_file(&partial);
+                return failed(true, &format!("the result file could not be written: {e}"));
+            }
+            println!("the run is in {}", out.display());
+        }
+        if let Some(why) = &series.stopped {
+            eprintln!(
+                "The run stopped early. What was measured until then is in the result file. \
+                 Send that file and the line below."
+            );
+            eprintln!("{}", budget::split::reason_line(why));
+            return ExitCode::FAILURE;
+        }
     }
 
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tc_149_an_application_that_is_not_built_is_exit_3() {
+        let absent = format!("{}looked for x", budget::subject::APP_ABSENT_TAG);
+        let code = ExitCode::from(budget::subject::EXIT_APP_ABSENT);
+        assert_eq!(not_taken(false, &absent), code);
+        assert_eq!(not_taken(false, "a run exited"), ExitCode::FAILURE);
+        // The owner's run ends with its reason line instead.
+        assert_eq!(not_taken(true, &absent), ExitCode::FAILURE);
+    }
 }

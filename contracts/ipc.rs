@@ -336,7 +336,7 @@ pub struct FileWritten {
 }
 
 /// The extraction queue's state (task #294).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ExtractionStatus {
@@ -346,6 +346,15 @@ pub enum ExtractionStatus {
     Off {
         /// Why.
         reason: ExtractionReason,
+        /// What could not be applied, in the system's words, for showing beside the
+        /// reason (task #258). At most 512 bytes, cut at a character boundary. No path
+        /// and no account, vault, folder or file name of the user's machine; a name
+        /// inside the container's own folder, which is Serat's, may be in it. No
+        /// document text. Its language is the system's, so no code branches on it: it
+        /// is plain text to show.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        detail: Option<String>,
     },
     /// This installation cannot extract.
     Unavailable {
@@ -1744,6 +1753,55 @@ pub struct MarkTreeArgs {
     /// File entries the front-end model holds at this mark; the budget job
     /// checks it against the manifest at `Complete`.
     pub entries_in_model: u32,
+    /// `root_applied`, with [`TreeMark::FirstScreen`]: the page's `performance.now()` when
+    /// the root listing's rows were in the page. Only the startup trace reads it (task
+    /// #219, architecture §3.4); it is placed on the trace's clock with
+    /// [`PaintPoints::time_origin_ms`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub root_applied_ms: Option<f64>,
+    /// `tree_sent`: the page's `performance.now()` as this call is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sent_ms: Option<f64>,
+}
+
+/// The page's points of a start, sent as further arguments of `mark_first_paint`, beside
+/// its paint evidence (task #219, architecture §3.4; NFR-PRF-01). All optional: they only
+/// split two terms of the startup trace, and the call is the same without them. Every
+/// value but `time_origin_ms` is the page's `performance.now()`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default, rename_all = "camelCase")]
+#[ts(export)]
+pub struct PaintPoints {
+    /// `performance.timeOrigin`, milliseconds since the Unix epoch: the `navigation` point.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub time_origin_ms: Option<f64>,
+    /// `entry_run`: the first statement of our code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub entry_run_ms: Option<f64>,
+    /// `modules_run`: all modules have run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub modules_run_ms: Option<f64>,
+    /// `mounted`: `mount()` has returned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mounted_ms: Option<f64>,
+    /// `frame_1`: the clock as the first frame callback of this attempt runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub frame1_ms: Option<f64>,
+    /// `frame_2`: the clock as the second runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub frame2_ms: Option<f64>,
+    /// `paint_sent`: the clock as this attempt is sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub paint_sent_ms: Option<f64>,
 }
 
 /// The two tree marks.

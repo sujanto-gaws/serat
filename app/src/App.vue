@@ -29,13 +29,14 @@ type SwitcherHeading = { text: string; byteStart: number } | null;
 import type { UnlistenFn } from "@tauri-apps/api/event";
 
 import type { SaveOutcome } from "@/editor/buffer";
-import CodeMirrorEditor from "@/editor/CodeMirrorEditor.vue";
+import CodeMirrorEditor, { type FollowLinkTarget } from "@/editor/CodeMirrorEditor.vue";
 import type { VaultOpened } from "@/ipc/generated/VaultOpened";
 import { chooseVault, createFolder, indexStatus, isIpcError, onExternalChange, onIndexStatus, onVaultOpened, writeFile } from "@/ipc/client";
 import { installNativeMenuPolicy } from "@/nativeMenu";
 import { describeCreateError, noteFileName, type CreateRequest } from "@/tree/createEntry";
 import { childPath } from "@/tree/treeModel";
 import { hydrateBuffer, schedulePaintMark } from "@/startup";
+import TypeWarningBar from "@/warnings/TypeWarningBar.vue";
 import { describeIndexCheckDetail, INDEX_CHECK_TEXT, useVaultStore } from "@/stores/vault";
 import { NEXT_THEME, THEME_LABELS, useThemeStore } from "@/stores/theme";
 import { CommandRegistry, COMMANDS_KEY, type Command } from "@/editor/commands";
@@ -75,7 +76,9 @@ import { blockOffsetsById, headingDocOffset, headingOffsetByName } from "@/overl
 import CommandPalette from "@/overlays/CommandPalette.vue";
 import { COVER_INSERT_LINE, COVER_REASON, coveredReason, type NoteCover } from "@/overlays/noteCover";
 import QuickSwitcher from "@/overlays/QuickSwitcher.vue";
-import { getUiSettings, setLivePreview } from "@/ipc/client";
+import { getUiSettings, openUrl, setLivePreview } from "@/ipc/client";
+import { focusedLine, readAddress } from "@/editor/address";
+import { parseLinkInner } from "@/editor/linkState";
 
 const store = useVaultStore();
 const theme = useThemeStore();
@@ -86,14 +89,28 @@ const indexTitle = computed(() => [indexDescription.value, store.paintLine, stor
 const hydration = useHydrationStore();
 const onlineOnlyRef = ref<InstanceType<typeof OnlineOnlyPane> | null>(null);
 const viewerRef = ref<InstanceType<typeof ViewerHost> | null>(null);
+const warningsRef = ref<InstanceType<typeof TypeWarningBar> | null>(null);
+/** How long the warning bar waits for the paint mark at most. */
+const PAINT_WAIT_MS = 10_000;
+/** Settles with the first paint mark: the warning bar asks nothing before it (NFR-PRF-01). */
+let releaseAfterPaint: () => void;
+const firstPaintMarked = new Promise<void>((resolve) => (releaseAfterPaint = resolve));
 /** Unmounted: a listener that resolves late is released at once. */
 let disposed = false;
 const notLocalRef = ref<InstanceType<typeof NotLocalFiles> | null>(null);
 let unlistenHydrating: UnlistenFn | null = null;
 /** Bumped by every open: a finished download of a superseded one opens nothing. */
 let openSeq = 0;
+/** For the editor: a link's answer that comes after another open is dropped. */
+const openGeneration = (): number => openSeq;
 /** Where the file being downloaded was to be opened (backlink, search hit, switcher heading). */
-let pendingTarget: { block: BlockLocation | null; heading: SwitcherHeading; asset: AssetHit | null } = {
+let pendingTarget: {
+  block: BlockLocation | null;
+  heading: SwitcherHeading;
+  asset: AssetHit | null;
+  /** Set by a followed link, after `openNote` has set the rest. */
+  link?: { subpath: string | null };
+} = {
   block: null,
   heading: null,
   asset: null,
@@ -899,6 +916,11 @@ async function installFile(file: FileContents, seq: number, afterDownload = fals
     if (position.approximate) store.setMark(APPROXIMATE_NOTE_MARK);
   } else if (heading) {
     jumpTo(editor, headingDocOffset(file.text, heading.byteStart, heading.text), !afterDownload);
+  } else if (pendingTarget.link) {
+    // A followed link opens at the top, or at the place it names, also when the file had to be downloaded first.
+    const { subpath } = pendingTarget.link;
+    jumpTo(editor, 0, !afterDownload);
+    if (subpath !== null) landAtPlace(editor, file.path, file.text, subpath, !afterDownload);
   }
   return file.text;
 }
@@ -1076,18 +1098,51 @@ async function openFromPane(hit: { path: string; block: BlockLocation | null; as
   }
 }
 
-/** A link in a query result: open the note and hand it the keyboard. */
-async function onQueryOpen(path: string, subpath: string | null = null): Promise<void> {
-  // For the note already in the editor this keeps the buffer and its undo history (`showOpenNote`).
-  const text = await openNote(path);
-  if (text === null) return;
+// Following a link (#439; FR-EDT-03, FR-NAV-04; editor.md, "Following a link"). Everything a link does to the
+// app is here: the link itself is read and resolved in the editor.
+
+/** A link that was resolved to `path`: open it at `subpath` and hand it the keyboard. Unsaved text is saved
+ * first, by the same path as a click in the tree (`openNote`). */
+async function followTo(path: string, subpath: string | null = null): Promise<void> {
+  // The note the editor shows keeps its buffer and undo history: `showOpenNote` reads it only when clean, and
+  // installs only what was changed outside.
+  const here = path === store.openNote && viewing.value === null && !hydration.pane;
+  const opened = openNote(path);
+  // Read after the call: giving up a note that was waiting, which the call does at once, is no refusal of this one.
+  const refusals = refusedOpens;
+  const seq = openSeq;
+  if (!here) pendingTarget.link = { subpath };
+  await opened;
+  if (seq !== openSeq || refusals !== refusedOpens) return;
   await nextTick();
-  const named = subpath !== null && store.openNote === path ? subpath : null;
-  const block = named === null ? null : blockOffsetsById(text, named);
-  const at = named === null ? null : headingOffsetByName(text, named);
-  if (block && editorRef.value) jumpTo(editorRef.value, block.caret, true, block.top);
-  else if (at !== null && editorRef.value) jumpTo(editorRef.value, at);
-  else focusDocument();
+  focusDocument();
+  const held = editorRef.value;
+  if (!here || !held) return;
+  if (subpath === null) store.setMark("this note is already open");
+  else landAtPlace(held, path, held.getText(), subpath, true);
+}
+
+/** Puts the caret at the heading or block a link names, and marks it; says when the note has none. */
+function landAtPlace(
+  editor: InstanceType<typeof CodeMirrorEditor>,
+  path: string,
+  text: string,
+  subpath: string,
+  focus: boolean,
+): void {
+  const block = blockOffsetsById(text, subpath);
+  const at = headingOffsetByName(text, subpath);
+  if (block) {
+    jumpTo(editor, block.caret, focus, block.top);
+    editor.arrive(block.top, block.caret, subpath);
+  } else if (at !== null) {
+    jumpTo(editor, at, focus);
+    editor.arrive(at, at, subpath);
+  } else {
+    const name = path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/i, "");
+    const what = subpath.startsWith("^") ? "block" : "heading";
+    store.setMark(`${escapeUntrusted(name)} has no ${what} \u201C${escapeUntrusted(subpath)}\u201D`);
+  }
 }
 
 /*
@@ -1388,6 +1443,14 @@ function registerCommands(): Array<() => void> {
       unavailable: () => (store.refusedNames === null ? "Open a vault first" : store.refusedNames === 0 ? "Every name can be shown" : null),
       exec: () => void refusedRef.value?.open(),
     }),
+    // No default chord (type-warnings.md "The command"). Under the compare view the bar stays in sight; a viewer or
+    // the online-only pane hides it with the note, and there is then nothing to show.
+    commands.register({
+      id: "note.type-warnings",
+      name: "Show type warnings",
+      unavailable: () => (store.openNote === null || noteCover() === "replaced" ? COVER_REASON.replaced : null),
+      exec: () => void nextTick(() => void warningsRef.value?.show()),
+    }),
     commands.register({
       id: "vault.unread-notes",
       name: "Show notes Serat could not read",
@@ -1549,6 +1612,12 @@ onMounted(async () => {
   // is synchronous (the rAF pair is registered before this call returns); only
   // *waiting* on the promise it returns happens later, in `hydrateBuffer` below.
   const paintMark = schedulePaintMark(store);
+  // A mark that never settles must not leave the bar, and its command, waiting for good.
+  const paintWait = setTimeout(releaseAfterPaint, PAINT_WAIT_MS);
+  void paintMark.finally(() => {
+    clearTimeout(paintWait);
+    releaseAfterPaint();
+  });
   store.adoptBoot(window.__SERAT_BOOT__?.vault_id);
   store.setVaultRoot(window.__SERAT_BOOT__?.vault ?? null);
   bootRead.value = true;
@@ -1686,14 +1755,40 @@ function refusalMessage(error: unknown): string {
   return `the save was refused; nothing was written: ${saveErrorReason(error)}`;
 }
 
-/** Mod-Enter on a link. Opening notes needs the file tree and tabs (tasks #1-#4);
- * until then the host only reports what the link resolved to. */
-function onFollowLink(link: { target: string; path: string | null }): void {
-  if (link.path && isViewerPath(link.path)) {
-    void openNote(link.path);
+/** A wikilink was followed: by click, or by Mod-Enter. */
+function onFollowLink(link: FollowLinkTarget): void {
+  if (link.path !== null) return void followTo(link.path, link.subpath);
+  const note = parseLinkInner(link.target).note || link.target;
+  store.setMark(
+    link.failed
+      ? "couldn't follow the link: the index didn't answer"
+      : link.notesOnly
+        ? "files can be followed once the index is ready"
+        : `no note named \u201C${escapeUntrusted(note)}\u201D`,
+  );
+}
+
+const NOT_OPENED_LINK = "couldn't open the link; copy its address from the note";
+
+/** A Markdown link or an address was followed (#440; FR-EDT-02, NFR-SEC-01). Only the person's gesture comes
+ * here; the note, its unsaved text and the focus are left alone. */
+function onFollowAddress(written: string): void {
+  const address = readAddress(written);
+  if (address.kind === "web") {
+    void openUrl(address.href).catch(() => store.setMark(NOT_OPENED_LINK));
     return;
   }
-  store.setMark(link.path ? `link: ${link.path}` : `no note named \u201C${link.target}\u201D`);
+  // What cannot be read is refused in the same words as another scheme: nobody is told to copy it.
+  store.setMark(address.kind === "path" ? "Markdown links to notes cannot be followed yet" : "Serat opens only web and email links");
+}
+
+/** The address of a focused web link, on the strip while it has the keyboard. */
+let focusedLink: string | null = null;
+function onLinkFocus(href: string | null): void {
+  if (href === null) {
+    if (focusedLink !== null && store.marksText === focusedLink) store.setMark("");
+    focusedLink = null;
+  } else store.setMark((focusedLink = focusedLine(href)));
 }
 
 function onDirtyChanged(dirty: boolean): void {
@@ -1813,6 +1908,8 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @open-note="(p: string) => openNote(p)"
         @reveal="treeRef?.focusTree()"
       />
+      <!-- The editor and, at its foot, what the note's type says of it (#370). -->
+      <div v-show="viewing === null && !noVault && !hydration.pane" class="note-pane">
       <CodeMirrorEditor
         v-show="viewing === null && !noVault && !hydration.pane"
         ref="editorRef"
@@ -1827,7 +1924,10 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @save-outcome="onSaveOutcome"
         @save-lost="onSaveLost"
         @follow-link="onFollowLink"
-        @open-note="onQueryOpen"
+        @external-link-click="onFollowAddress"
+        @link-focus="onLinkFocus"
+        :open-generation="openGeneration"
+        @open-note="followTo"
         @dirty-changed="onDirtyChanged"
         @external-merged="onExternalMerged"
         @save-blocked="(b: boolean) => (saveBlocked = b)"
@@ -1836,6 +1936,22 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         @unsafe-changed="onUnsafeChanged"
         @buffer-touched="bufferTouched += 1"
       />
+      <TypeWarningBar
+        ref="warningsRef"
+        :path="store.openNote"
+        :vault-id="store.vaultId"
+        :index-kind="store.indexState?.kind ?? null"
+        :dirty="editorDirty"
+        :base-hash="() => editorRef?.baseHash() ?? null"
+        :base-moved="store.baseHash"
+        :covered="viewing !== null || noVault || !!hydration.pane"
+        :quiet="() => noteCover() === 'compare'"
+        :after="firstPaintMarked"
+        :view="() => editorRef?.getView() ?? null"
+        @focus-editor="focusWhatIsOpen"
+        @say="(message: string) => store.setMark(message)"
+      />
+      </div>
     </div>
     <aside
       id="pane-context"

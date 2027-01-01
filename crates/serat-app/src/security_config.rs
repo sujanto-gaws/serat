@@ -315,6 +315,18 @@ mod tests {
     }
 
     #[test]
+    fn default_json_is_the_only_capability_file() {
+        // Tauri applies every file in this folder, so the checks on default.json hold
+        // for what the webview may call (`opener:*` included) only while it is alone.
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities");
+        let files: Vec<String> = std::fs::read_dir(dir)
+            .expect("capabilities/")
+            .map(|entry| entry.expect("entry").file_name().display().to_string())
+            .collect();
+        assert_eq!(files, ["default.json"]);
+    }
+
+    #[test]
     fn the_opener_grant_is_scoped_to_exactly_http_https_and_mailto() {
         // Task #37, §9.3, T-09: the opener plugin's own `default` permission set
         // (tauri-plugin-opener-2.5.5/permissions/allow-default-urls.toml) also grants

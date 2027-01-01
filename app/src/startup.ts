@@ -46,6 +46,7 @@
 // See `PaintEvidence` in `src/ipc/client.ts` for the field-by-field reasoning.
 
 import { isIpcError, markFirstPaint, markVaultUsable, readFile } from "@/ipc/client";
+import { takenPoints } from "@/startupPoints";
 import type { useVaultStore } from "@/stores/vault";
 
 type VaultStore = ReturnType<typeof useVaultStore>;
@@ -122,12 +123,16 @@ function readNavDomContentLoadedMs(): number | null {
   return entry ? entry.domContentLoadedEventEnd : null;
 }
 
-/** The two `requestAnimationFrame` callbacks' own timestamps — see `PaintEvidence.raf1Ms`. */
-function whenDoubleRaf(): Promise<{ raf1Ms: number; raf2Ms: number }> {
+/**
+ * The two `requestAnimationFrame` callbacks' own timestamps — see `PaintEvidence.raf1Ms` — and the page's clock as
+ * each callback runs (`frame1Ms`, `frame2Ms`, task #219): the argument is the frame's start, not the callback's.
+ */
+function whenDoubleRaf(): Promise<{ raf1Ms: number; raf2Ms: number; frame1Ms: number; frame2Ms: number }> {
   return new Promise((resolve) => {
     requestAnimationFrame((raf1Ms) => {
+      const frame1Ms = performance.now();
       requestAnimationFrame((raf2Ms) => {
-        resolve({ raf1Ms, raf2Ms });
+        resolve({ raf1Ms, raf2Ms, frame1Ms, frame2Ms: performance.now() });
       });
     });
   });
@@ -153,7 +158,7 @@ export function schedulePaintMark(store: VaultStore): Promise<number | null> {
   // buffered and does not move, so a retry reuses it rather than re-observing.
   const firstContentfulPaint = whenFirstContentfulPaint();
   const attempt = async (n: number): Promise<number | null> => {
-    const [{ raf1Ms, raf2Ms }, firstContentfulPaintMs] = await Promise.all([
+    const [{ raf1Ms, raf2Ms, frame1Ms, frame2Ms }, firstContentfulPaintMs] = await Promise.all([
       whenDoubleRaf(),
       firstContentfulPaint,
     ]);
@@ -163,6 +168,12 @@ export function schedulePaintMark(store: VaultStore): Promise<number | null> {
         raf1Ms,
         raf2Ms,
         navDomContentLoadedMs: readNavDomContentLoadedMs(),
+        // Task #219: the split of the start, read only by the trace.
+        ...takenPoints(),
+        timeOriginMs: performance.timeOrigin,
+        frame1Ms,
+        frame2Ms,
+        paintSentMs: performance.now(),
       });
       store.setPaintLine(
         n === 1 ? `painted ${ms.toFixed(1)} ms` : `painted ${ms.toFixed(1)} ms (retried ${n - 1})`,

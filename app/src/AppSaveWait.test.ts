@@ -897,3 +897,126 @@ describe("the review of 1af6976, and the later choice that wins over an earlier 
     expect(panelHasFocus()).toBe(true);
   });
 });
+
+// The join with following a link (#439): a followed link is a choice like a row in the tree.
+describe("a followed link and the waiting save", () => {
+  const follow = async (path: string, subpath: string | null = null) => {
+    wrapper.findComponent(CodeMirrorEditor).vm.$emit("open-note", path, subpath);
+    await idle();
+  };
+  const shown = () => [store.openNote, editor().getText()];
+  const caretLine = () => {
+    const state = editor().getView().state as unknown as {
+      selection: { main: { head: number } };
+      doc: { lineAt(at: number): { text: string } };
+    };
+    return state.doc.lineAt(state.selection.main.head).text;
+  };
+
+  it("waits as a row does, and lands at its heading when the save returns", async () => {
+    disk.set("b.md", "b\n\n## There\nx");
+    await start();
+    await type("!");
+    await follow("b.md", "There");
+    await idle(500);
+    expect(said()).toBe(NOTE_MESSAGE);
+    await idle(1500);
+    expect(lines()).toContain(NOTE_LINE);
+    await stay();
+    await release();
+    expect(shown()).toEqual(["a.md", "a!"]);
+    holding = true;
+    await type("?");
+    await follow("b.md", "There");
+    await release();
+    expect(shown()).toEqual(["b.md", "b\n\n## There\nx"]);
+    expect(caretLine()).toBe("## There");
+  });
+
+  it.each(["link then row", "row then link"])("the later choice wins: %s", async (order) => {
+    await start();
+    await type("!");
+    if (order === "link then row") {
+      await follow("b.md");
+      await choose("c.md");
+    } else {
+      await choose("b.md");
+      await follow("c.md");
+    }
+    await release();
+    expect(shown()).toEqual(["c.md", "c"]);
+  });
+
+  it("to a heading of the note in the editor: the wait ends, and the caret lands there", async () => {
+    disk.set("a.md", "a\n\n## Here\nx");
+    await start();
+    await type("!");
+    await choose("b.md");
+    await idle(2000);
+    await follow("a.md", "Here");
+    expect([said(), lines()]).toEqual(["", ""]);
+    expect(caretLine()).toBe("## Here");
+    await release();
+    expect(shown()).toEqual(["a.md", "a\n\n## Here\nx!"]);
+  });
+
+  it("to a file for the viewer: the wait ends and the viewer has the focus", async () => {
+    await start();
+    await type("!");
+    await choose("b.md");
+    await idle(2000);
+    await follow("p.png");
+    expect([said(), lines()]).toEqual(["", ""]);
+    expect(wrapper.findComponent(ViewerHost).element.contains(document.activeElement)).toBe(true);
+    await release();
+    expect(store.openNote).toBe("a.md");
+  });
+
+  it("is given up by *Open vault…* while its note is being read, and takes no focus when it arrives", async () => {
+    let arrive: () => void = () => undefined;
+    replies.read_file = (args: never) => {
+      const path = (args as { path: string }).path;
+      const file = { path, text: disk.get(path), hash: "h0", mtime_ms: 0 };
+      return path === "b.md" ? new Promise((resolve) => (arrive = () => resolve(file))) : Promise.resolve(file);
+    };
+    await start();
+    await type("!");
+    await follow("b.md");
+    await openVault();
+    await idle(2000);
+    expect(panelHasFocus()).toBe(true);
+    arrive();
+    await idle();
+    expect(panelHasFocus()).toBe(true);
+    await release();
+    expect(shown()).toEqual(["a.md", "a!"]);
+    expect(sent("choose_vault")).toHaveLength(1);
+  });
+
+  it.each(["*Stay on this note*", "*Open vault…*"])("a link still being resolved is dropped by %s", async (by) => {
+    let answer: () => void = () => undefined;
+    replies.resolve_links = (args: never) =>
+      new Promise((resolve) => {
+        const { targets } = args as { targets: string[] };
+        answer = () => resolve(targets.map((target) => ({ target, path: "c.md", subpath_found: null, via: "index" })));
+      });
+    disk.set("a.md", "[[c]]");
+    await start();
+    await type("!");
+    if (by === "*Stay on this note*") {
+      await choose("b.md");
+      await idle(2000);
+    }
+    const view = editor().getView() as unknown as { dispatch(s: unknown): void; contentDOM: HTMLElement };
+    view.dispatch({ selection: { anchor: 2 } });
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+    await idle();
+    if (by === "*Stay on this note*") await stay();
+    else await openVault();
+    answer();
+    await idle();
+    await release();
+    expect(shown()).toEqual(["a.md", "[[c]]!"]);
+    expect(sent("read_file").map((a) => a["path"])).not.toContain("c.md");
+  });
+});

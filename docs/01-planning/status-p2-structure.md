@@ -69,6 +69,13 @@ Also decided on 2026-12-31 (#374):
     - Where a design document says that editor or save work waits for the owner's answer on D1, this item is that answer, cell editing excepted.
     - The answer waives no gate, limit, review or test, and says nothing about the start of the week.
 
+Also decided on 2026-12-31 (#258):
+
+16. Serat may use the packages `win-custody` and `windows-service` for the Windows document sandbox. The question was: "May Serat use the packages `win-custody` and `windows-service` for the Windows document sandbox?" The owner's answer: "Allow both packages".
+    - It covers the pinned versions 0.1.7 and 0.8.1, for this sandbox only. A newer version is read again before it is taken (ADR-0024 Amendment 9 §3).
+    - It does not answer the question about the one `unsafe` line that keeps Windows from saving a crashed worker's memory. That is still open, and nothing of it is built.
+    - No Windows release may extract documents yet. Still owed: the hosted run on the merged head, the reason for a refusal shown in the app (#386), that line or another way, and the desktop session (#375).
+
 ## Milestones
 
 | Milestone | State |
