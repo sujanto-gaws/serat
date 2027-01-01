@@ -1695,6 +1695,9 @@ async function loadNote(text: string, path: string, baseHash: string): Promise<b
  * The editor returns to its read-only placeholder. No-op without a buffer.
  */
 function closeNote(): void {
+  // The cache's key is a note's path and a target, with no vault in it: a note of the next vault at the same path
+  // would be given this one's pictures and links (#459). With no note open too.
+  resolver.invalidate();
   if (!view || !buffer) return;
   ++loadToken; // supersede any in-flight loadNote
   cancelSaveTimers();
