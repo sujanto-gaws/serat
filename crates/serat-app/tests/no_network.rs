@@ -140,8 +140,9 @@ const KNOWN_NON_NETWORK: &[(&str, &str)] = &[
     ("urlpattern", "URL pattern matching"),
     (
         "zbus",
-        "D-Bus client via tauri-plugin-opener on Linux. It connects to the session bus, which \
-         is a unix socket, but follows a `tcp:` DBUS_SESSION_BUS_ADDRESS if the environment sets one",
+        "D-Bus via tauri-plugin-opener on Linux, as a client only and only in its reveal in folder, \
+         which Serat never calls. It would connect to the session bus, which is a unix socket, \
+         but follows a `tcp:` DBUS_SESSION_BUS_ADDRESS if the environment sets one",
     ),
     ("async-io", "zbus's executor reactor (Linux)"),
     ("polling", "async-io's epoll/kqueue wrapper (Linux)"),
