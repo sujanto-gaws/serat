@@ -44,6 +44,7 @@ import { CommandRegistry, COMMANDS_KEY, type Command } from "@/editor/commands";
 import RefusedNames from "@/refused/RefusedNames.vue";
 import { notCounted } from "@/refused/unreadText";
 import { escapeUntrusted } from "@/refused/refusedText";
+import PlainTextNote from "@/save/PlainTextNote.vue";
 import SaveFailureNotice from "@/save/SaveFailureNotice.vue";
 import {
   REFUSED_GUIDANCE,
@@ -62,6 +63,7 @@ import { useHydrationStore } from "@/stores/hydration";
 import type { AssetHit } from "@/panes/hitPlace";
 import { onHydrating } from "@/ipc/client";
 import ExtractionNotice from "@/extraction/ExtractionNotice.vue";
+import type { LinkFile } from "@/editor/linkText";
 import { registerTreeInsertLink, TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
 import { detectPlatform } from "@/editor/codemirrorSetup";
 import { blockOffsetsById, headingDocOffset, headingOffsetByName } from "@/overlays/headingTarget";
@@ -830,6 +832,8 @@ function noteCover(): NoteCover | null {
 
 const blockedByCover = (command: Command): string | null => coveredReason(command, noteCover());
 
+const isNoteCovered = (): boolean => noteCover() !== null;
+
 /** The tree's menu asks as the palette does. */
 function insertLinkBlocked(): string | null {
   const cover = noteCover();
@@ -981,6 +985,8 @@ watch(paletteOpen, (open) => {
   columnWatch.observe(column, { childList: true, subtree: true });
 });
 const livePreview = ref(true);
+/** Whether the editor shows its note whole as plain text (#398). */
+const plainText = ref({ shown: false, opening: 0 });
 
 function openSwitcher(): void {
   paletteOpen.value = false;
@@ -1321,11 +1327,13 @@ function keepFocusOffBody(): void {
   });
 }
 
-function onInsertLink(payload: { path: string; text: string }): void {
+async function onInsertLink(file: LinkFile, stay = false): Promise<void> {
   const cover = noteCover();
-  // By chord or menu: nothing is inserted, opened or closed, and focus stays where it is, in the tree.
-  if (cover) store.setMark(COVER_INSERT_LINE[cover]);
-  else if (!editorRef.value?.insertAtCursor(payload.text)) store.setMark("Open a note first to insert a link.");
+  // By chord, menu or drop: nothing is inserted, opened or closed, and focus stays where it is.
+  if (cover) return store.setMark(COVER_INSERT_LINE[cover]);
+  const outcome = await editorRef.value?.insertLink(file, !stay);
+  if (outcome === false || outcome === undefined) store.setMark("Open a note first to insert a link.");
+  else if (outcome !== null) store.setMark(outcome);
 }
 
 /**
@@ -1692,6 +1700,10 @@ function onSaveOutcome(outcome: SaveOutcome): void {
         :commands="commands"
         placeholder="No note open."
         @toggle-live-preview="toggleLivePreview"
+        @plain-text="(state: { shown: boolean; opening: number }) => (plainText = state)"
+        :covered="isNoteCovered"
+        @say="(message: string) => store.setMark(message)"
+        @drop-file="onInsertLink"
         @save-outcome="onSaveOutcome"
         @save-lost="onSaveLost"
         @follow-link="onFollowLink"
@@ -1786,7 +1798,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     <!-- In the index state's place while it is behind (#423): "index: ready" would read as all is well. -->
     <SearchBehind
       :cause="store.behind"
-      :unsaved="failureLines.length > 0 || saveBlocked"
+      :unsaved="failureLines.length > 0 || saveBlocked || switchRefused !== null"
       :state-text="store.indexStatusText"
       :timings="[store.paintLine, store.usableLine]"
       @focus-fallback="focusAfterRetry"
@@ -1835,6 +1847,8 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       @focus-document="focusWhatIsOpen"
     />
     <SettingsNotice :problems="settingsProblems" @focus-fallback="focusAfterRefused" />
+    <!-- Gone while the pane shows something else (a viewer, or the online-only pane). -->
+    <PlainTextNote :shown="plainText.shown && !viewing && !hydration.pane" :opening="plainText.opening" />
     <span v-if="updatedExternally" class="updated-externally" data-testid="updated-externally">Updated externally</span>
     <span v-if="saveBlocked" class="save-blocked" data-testid="save-blocked">
       Not saved — file changed on disk

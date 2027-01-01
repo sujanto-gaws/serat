@@ -58,6 +58,6 @@ export const BEHIND_CAUSE: Record<BehindCause, string> = {
 /** The line about the notes while none is unsaved. Where writing is what fails, saving may fail too. */
 export function behindSafeLine(cause: BehindCause): string {
   return cause === "disk_full" || cause === "read_only"
-    ? "The notes Serat has saved are safe. Saving may fail too: if the status bar says a note is not saved, deal with that first."
-    : "The notes Serat has saved are safe: the index is only a copy of them.";
+    ? "This does not harm the notes Serat has saved. Saving may fail too: if the status bar says a note is not saved, deal with that first."
+    : "This does not harm your notes: the index is only a copy of them.";
 }

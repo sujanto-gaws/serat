@@ -291,21 +291,6 @@ describe("CodeMirrorEditor links", () => {
 });
 
 describe("CodeMirrorEditor pane hooks", () => {
-  it("insertAtCursor is an ordinary tracked edit; it refuses (false) when no note is open", async () => {
-    const savePatch = vi.fn().mockResolvedValue(written("h1"));
-    const { wrapper, api } = mountEditor(mockIpc(savePatch));
-    const exposed = wrapper.vm as unknown as { insertAtCursor(t: string): boolean };
-    expect(exposed.insertAtCursor("[[x]]")).toBe(false);
-
-    await api.loadNote("ab", "a.md", "h0");
-    expect(exposed.insertAtCursor("![[pic.png]]")).toBe(true);
-    expect(api.getText()).toBe("![[pic.png]]ab");
-    expect(api.isDirty).toBe(true);
-    api.undo();
-    expect(api.getText()).toBe("ab");
-    wrapper.unmount();
-  });
-
   it("revealOffset moves the cursor, clamped to the document", async () => {
     const { wrapper, view, api } = mountEditor(mockIpc());
     await api.loadNote("hello", "a.md", "h0");

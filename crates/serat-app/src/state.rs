@@ -7230,6 +7230,15 @@ mod tests {
             .any(|s| matches!(s.state, IndexState::Rebuilding { reason, .. } if reason == wanted))
     }
 
+    /// Keep the index of the vault at `dir` from being removed. The hold goes by how the
+    /// path is spelled, and a rebuild spells it from the canonical root: a Windows temp
+    /// folder is often given by a short name (`RUNNER~1`), and a hold on that spelling
+    /// holds nothing.
+    fn hold_index(dir: &Path) -> serat_index::rebuild::Held {
+        let root = std::fs::canonicalize(dir).expect("root");
+        serat_index::rebuild::hold_against_removal(&serat_index::index_path(&index_dir_for(&root)))
+    }
+
     /// TC-229: damage the background check finds, with the files held so that the rebuild
     /// keeps them. `behind` at once; the next opening rebuilds without running the check.
     #[test]
@@ -7237,7 +7246,7 @@ mod tests {
         let dir = unclean_vault("check-kept");
         let index_db = dir.join(".serat").join("index.db");
         damage_the_links_page(&index_db);
-        let held = serat_index::rebuild::hold_against_removal(&index_db);
+        let held = hold_index(&dir);
         let (state, _) = checking_and_logging(&dir);
         wait_until("behind", || {
             state.index_status().behind == Some(crate::ipc::BehindCause::Other)
@@ -7279,7 +7288,7 @@ mod tests {
             let index_db = dir.join(".serat").join("index.db");
             let (state, _) = checking_and_logging(&dir);
             wait_ready(&state);
-            let held = serat_index::rebuild::hold_against_removal(&index_db);
+            let held = hold_index(&dir);
             {
                 let guard = state.open_lock();
                 let indexer = &guard.as_ref().expect("open").indexer;
@@ -9302,7 +9311,17 @@ mod tests {
     /// The #139 corpus' shapes over one vault: an exact path, a case-folded name, a
     /// subpath, a duplicate name (shortest path wins) and a miss.
     fn link_vault(name: &str) -> (AppState, crate::TestDir) {
+        link_vault_with(name, &[])
+    }
+
+    /// [`link_vault`] with these files, empty, beside it.
+    fn link_vault_with(name: &str, extra: &[&str]) -> (AppState, crate::TestDir) {
         let dir = fixture(name);
+        for path in extra {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+            std::fs::write(file, "").expect("fixture");
+        }
         std::fs::create_dir_all(dir.join("a")).expect("dir");
         std::fs::create_dir_all(dir.join("b/c")).expect("dir");
         std::fs::write(
@@ -9446,7 +9465,9 @@ mod tests {
 
     #[test]
     fn the_tree_resolver_agrees_with_the_index_on_the_same_paths() {
-        let (state, dir) = link_vault("resolve-agree");
+        // A file beside the note that describes it, and one without an extension (#436).
+        let extra = ["c.pdf", "c.pdf.md", "LICENSE", "d/LICENSE.md"];
+        let (state, dir) = link_vault_with("resolve-agree", &extra);
         let paths = [
             "Target.md",
             "a/Dup.md",
@@ -9454,8 +9475,16 @@ mod tests {
             "Ünï.md",
             "é/x.md",
             "ab/x.md",
+            "c.pdf",
+            "c.pdf.md",
+            "LICENSE",
+            "d/LICENSE.md",
         ];
         for target in [
+            "c.pdf",
+            "c.pdf.md",
+            "LICENSE",
+            "LICENSE.md",
             "Target",
             "TARGET.md",
             "a/dup",

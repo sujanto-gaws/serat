@@ -83,12 +83,26 @@ fn invoke<W: AsRef<tauri::Webview<tauri::test::MockRuntime>>>(
     )
 }
 
+/// The real context: `capabilities/default.json` and the app manifest. In one place, so
+/// that every test uses the same context.
+fn context() -> tauri::Context<tauri::test::MockRuntime> {
+    tauri::generate_context!()
+}
+
 /// The ACL's own refusal message names the permission, e.g. "open_vault not allowed.
 /// Permissions associated with this command: allow-open-vault" -- ADR-0012 quotes this
 /// verbatim from the hand-run probe, so matching on it here is matching on the same
 /// string that settled the ADR, not a paraphrase of it.
 fn is_acl_rejection(err: &Value) -> bool {
     err.as_str().is_some_and(|s| s.contains("not allowed"))
+}
+
+/// A plugin command that exists and that the webview was not granted. A command that
+/// does not exist is "not allowed" too, but names no permission, so a renamed command
+/// would otherwise pass without being checked.
+fn is_ungranted(err: &Value, plugin: &str) -> bool {
+    let named = format!("Permissions associated with this command: {plugin}:allow-");
+    is_acl_rejection(err) && err.as_str().is_some_and(|s| s.contains(&named))
 }
 
 #[test]
@@ -138,7 +152,7 @@ fn open_vault_is_refused_and_the_five_granted_commands_are_not() {
             commands::append_gitignore_entry,
             commands::decline_gitignore_offer,
         ])
-        .build(tauri::generate_context!())
+        .build(context())
         .expect(
             "mock app builds with the real generated context (capabilities/default.json, \
              the real app manifest)",
@@ -414,7 +428,7 @@ fn every_dialog_plugin_command_is_refused_to_the_webview() {
         // `choose_vault` takes the real runtime's window type, which the mock runtime cannot
         // supply; the plugin's own commands are what is under test.
         .invoke_handler(tauri::generate_handler![commands::index_status])
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("mock app builds with the real generated context");
     let webview = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
         .build()
@@ -427,12 +441,11 @@ fn every_dialog_plugin_command_is_refused_to_the_webview() {
         "index_status was refused: {status:?}"
     );
 
+    // The plugin's commands are these three: `ask` and `confirm` are `message`.
     for cmd in [
         "plugin:dialog|open",
         "plugin:dialog|save",
         "plugin:dialog|message",
-        "plugin:dialog|ask",
-        "plugin:dialog|confirm",
     ] {
         // On a thread with a bounded wait: if the grant ever lets the call through, the
         // plugin command really runs under the mock runtime and waits for a dialog nobody
@@ -454,8 +467,130 @@ fn every_dialog_plugin_command_is_refused_to_the_webview() {
             });
         let err = answer.expect_err(&format!("{cmd} must be refused to the webview"));
         assert!(
-            is_acl_rejection(&err),
+            is_ungranted(&err, "dialog"),
             "{cmd} was not refused by the ACL layer: {err}"
         );
     }
+}
+
+/// Set in the child process of the test below, to the file its stand-in opener writes.
+#[cfg(target_os = "linux")]
+const OPENED: &str = "SERAT_TEST_OPENED";
+
+/// Task #463 (NFR-SEC-01, FR-EDT-02; ADR-0017, T-09): what the webview may have the
+/// opener plugin open, asked through Tauri's own permission check and the plugin's scope.
+///
+/// Nothing is really opened. The calls run in a child process of this test whose `PATH`
+/// holds only a stand-in `xdg-open`, which writes down what it is given; so an allowed
+/// call is seen to arrive, and a refusal that stops working starts no other program. The
+/// child's session bus points nowhere, so that revealing a file, which goes over D-Bus and
+/// not through `PATH`, reaches no real file manager either.
+/// Linux only: macOS opens through an absolute path, which no `PATH` replaces.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_opener_grant_admits_the_web_and_refuses_the_rest() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    if let Some(opened) = std::env::var_os(OPENED) {
+        opener_calls(std::path::Path::new(&opened));
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("stand-in dir");
+    let stand_in = dir.path().join("xdg-open");
+    std::fs::write(
+        &stand_in,
+        "#!/bin/sh\necho \"$1\" >> \"$SERAT_TEST_OPENED\"\n",
+    )
+    .expect("stand-in");
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755))
+        .expect("executable");
+    let child = std::process::Command::new(std::env::current_exe().expect("this test"))
+        .args([
+            "--exact",
+            "the_opener_grant_admits_the_web_and_refuses_the_rest",
+            "--nocapture",
+        ])
+        .env("PATH", dir.path())
+        .env(OPENED, dir.path().join("opened"))
+        // Set, not removed: without it `zbus` may try the default socket.
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        // Building the window makes a data folder for the application.
+        .env("XDG_DATA_HOME", dir.path())
+        .output()
+        .expect("the child runs");
+    let out = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && out.contains("1 passed"),
+        "{out}\n{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn opener_calls(opened: &std::path::Path) {
+    assert_eq!(
+        std::env::var_os("PATH").as_deref(),
+        opened.parent().map(std::path::Path::as_os_str),
+        "only the stand-in may be found"
+    );
+    let app = mock_builder()
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
+        .build(context())
+        .expect("mock app builds");
+    let webview = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+        .build()
+        .expect("main window");
+    let open_url = |args: Value| invoke(&webview, "plugin:opener|open_url", args);
+    let out_of_scope = |args: Value| {
+        let err = open_url(args.clone()).expect_err("refused");
+        assert!(
+            err.to_string().contains("Not allowed to open url"),
+            "{args}: {err}"
+        );
+    };
+
+    // The command is granted; these are outside its scope.
+    for url in ["tel:+15550100", "file:///etc/passwd", "javascript:alert(1)"] {
+        out_of_scope(json!({ "url": url }));
+    }
+    // The scope names no program, so none may be chosen.
+    out_of_scope(json!({ "url": "https://example.invalid/", "with": "sh" }));
+    // Not granted at all: refused by the ACL.
+    for (cmd, args) in [
+        ("plugin:opener|open_path", json!({ "path": "/etc/passwd" })),
+        (
+            "plugin:opener|reveal_item_in_dir",
+            json!({ "paths": ["/etc/passwd"] }),
+        ),
+    ] {
+        let err = invoke(&webview, cmd, args).expect_err(cmd);
+        assert!(is_ungranted(&err, "opener"), "{cmd}: {err}");
+    }
+
+    let allowed = [
+        "http://example.invalid/b",
+        "https://example.invalid/a",
+        "mailto:someone@example.invalid",
+    ];
+    for url in allowed {
+        open_url(json!({ "url": url })).expect(url);
+    }
+    // The stand-in runs on its own: wait for its three lines.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut got: Vec<String> = Vec::new();
+    while got.len() < allowed.len() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        got = std::fs::read_to_string(opened)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+    }
+    got.sort();
+    assert_eq!(got, allowed);
 }

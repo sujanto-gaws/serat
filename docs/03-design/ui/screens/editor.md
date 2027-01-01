@@ -167,7 +167,13 @@ The three families are bundled with the app as self-hosted variable `woff2` (Sou
 - **Reaching the raw text of a drawn link:** click anywhere else on its line, or past its end, or move the caret in with the keyboard. The line is then raw and the link is text.
 - **During a composition** (an input method) a press on a link follows nothing. After it ends on a link in text the caret is on that line, so the line is raw and `Ctrl`+click (`⌘`-click) opens it; a link in a widget opens on the next click.
 - **A link to nothing** is not opened: a plain click places the caret in it, which reveals it for correction, and the strip says so.
-- **Table, callout:** a click on a link opens it; a click anywhere else in the widget reveals the source, as now, and the fold marker still folds. The widgets draw links and no other inline formatting yet. In a table row the bar before an alias is written `\|`; the backslash is no part of the name.
+- **Table, callout:** a click on a link opens it; a click anywhere else in the widget reveals the source, as now, and the fold marker still folds. In a drawn cell or callout:
+    - bold, italics, strikethrough, highlight and inline code are formatted as in a paragraph;
+    - a link shows its text, a Markdown link to a note or file its label, and an embed that is no image its alias or else its target; each is followed as in a paragraph;
+    - inside a link's label a link is text, so one click follows one link;
+    - `[x]` and `[sic]` keep their brackets; a reference link shows its text;
+    - an image, a footnote reference and block syntax stay as written; an escaped character is shown without its backslash;
+    - in a table row the bar is written `\|`, and the backslash is no part of the name, the code, the highlight or the address.
 - **Embedded notes** are not rendered yet, so `![[Note]]` is drawn and followed as a link. When they are rendered, a link inside one is resolved from that note, not from the note around it.
 - **Query result:** as it is now (links open; a cell is focused and edited as `table-cell-edit.md` says). `⌘` / `Ctrl`+click on a link is the same as a click.
 - **Split preview:** a click opens. Every other anchor does what it does now, nothing, except as *Web links* says.
@@ -215,6 +221,7 @@ The gestures are those above. Nothing is fetched or checked before the person op
 - **Seen before it is opened:** the tooltip on hover; in the editor, the raw line, where the address is text; and, while a web link in the preview or a widget has keyboard focus, `opens https://…` on the strip. What is shown is what is handed to the system, escaped as untrusted text; a long one is cut in the middle, keeping the scheme and host. A mail address is shown otherwise (*A mail link's hint*, below).
 - **No confirmation step** and no message on success: the browser appearing is the answer.
 - **It fails:** `couldn't open the link; copy its address from the note`. Said only when the system was asked to open an address and could not.
+- **A reference link** (`[text][label]`) is not followed, in the editor or a widget; the split preview follows it. An address written in its text is a link of its own. `[text]()` leads nowhere. Whether a label is defined is decided line by line: a line `[label]: destination`, with at most a title after it, counts wherever it stands (in a code fence too, so `[sic]` can lose its brackets there); one with its destination on the next line does not count.
 - **A Markdown link to a note** (`[text](Note.md)`) is not followed yet (#437). A click, or `⌘` `↵`, says `Markdown links to notes cannot be followed yet`, in the split preview as in the editor.
 - **Any other scheme** (`file:`, `obsidian:` and the rest) is not opened: `Serat opens only web and email links`.
 - **An address that cannot be read** gets the same sentence, in the editor, the preview and widgets alike: `http:evil.example` (no `//`), or one with a control character, written or decoded. Serat does not suggest copying it, since that would send the person to open what Serat would not.
@@ -285,6 +292,16 @@ p04@example.com, p05@example.com, p06@example.com,       │ scrolls
 | Embed loading / embed depth-2 cycle | A cycle renders as a plain link, per architecture.md §9.3, with a small tooltip "embedded here would repeat itself." |
 | Sidecar note open | A sidecar (`x.pdf.md`) is an **ordinary, fully editable note** — nothing distinguishes its editor state from any other note's (US-18/FR-BIN-02 treat it as real frontmatter someone edits directly, and the file-tree's "Edit metadata note" escape hatch would be pointless if this view refused input). There is no "read-only" state modelled here for it. |
 | Genuinely non-writable content (e.g. a future read-only view, out of scope for these nine screens) | Where a view truly cannot accept edits, it **refuses input at the point of typing** — keystrokes simply don't insert, with a one-time tooltip explaining why on the first attempt — rather than accepting text into a buffer whose Save button is then disabled. Accepting typing that can never be saved is a worse lie than not accepting it. |
+
+### A note shown as plain text (#398; NFR-REL-01, FR-EDT-02, NFR-USE-01)
+
+When the editor cannot lay out a note, it shows the whole note as plain text. Typing and saving work. The note looks different, so it says why.
+
+- **The line** is an item of its own in the status strip, not one of the passing messages, so nothing replaces it: `this note is shown as plain text; typing and saving work`, in `text-secondary`, with no dot, since nothing is lost or left to do. Below `layout.breakpoint-compact` it reads `plain text`. It is cut with an ellipsis like the other quiet facts, with the whole sentence in `title`. It is the same in live preview and in source mode.
+- **No action.** Serat tries again by itself, after a pause in typing and when live preview is switched on, and never twice for the same text. A `Try again` button would do nothing for the text that just failed.
+- **It goes** when a try succeeds, or when the pane shows another note. There is no success message and no `Dismiss`. A try that fails changes nothing on screen. Coming back to the full layout keeps the selection, the undo history and the place of the caret line.
+- **One block or paragraph that cannot be drawn** stays as its source text. There is no line and nothing is said: the rest of the note is as usual, and the text is all there.
+- **Screen readers.** The line's own always-mounted `role="status"` node says `This note is shown as plain text. Typing and saving work.` once each time the note is opened, however many tries follow, and also if it recovers and fails again. Recovery is silent. The line is text, not a button, and is not a tab stop.
 
 ### Saving and the status strip (#374; NFR-REL-01, US-07)
 
@@ -430,6 +447,69 @@ Ratified by architect from #42 (`task/p1-42-prf02-stalls` @ `be0724a`), which in
 - **Why, in two parts.** The first is reading comfort, as above. The second is measured. On headless Chromium 153, typing with the caret line flush against the scroller's bottom edge stalled presentation for seconds, and these two behaviours together clear it. So they are **load-bearing for NFR-PRF-02's headless measurement, and not only a UX choice**. Removing either one, or changing a margin value, is a change to that measurement as well as to this screen. It needs the end-of-document scenario re-run and architecture.md §9.3 updated in the same change.
 - **Ruling (#75): 48 px stays, as a named measured exception.** 24 px is `space.7`. 48 px is not on the `space` scale, which has 40 px (`space.9`) and 56 px (`space.10`), and it is deliberately not rounded to either. It is the figure that cleared the end-of-document stall (architecture.md §9.3, #42). Either neighbour would serve reading comfort equally well, so moving buys nothing and costs a harness run. It is recorded in `tokens.json` as `editor.scroll-margin-bottom` = 48 px, beside `editor.scroll-margin-top` = `space.7`. The constant that implements it is `EDITOR_SCROLL_MARGINS` in `app/src/editor/codemirrorSetup.ts`. **Changing the bottom margin to 40 or 56 is allowed only after a new end/strict harness run is archived and §9.3 is updated in the same change.**
 - Scroll is never animated by these rules. They adjust the scroll position in the same frame as the edit that moved the caret (§9.3's frame budget), so a keystroke never waits on a scroll transition.
+
+## A link that cannot be written (#436; FR-EDT-03, FR-NAV-04, NFR-USE-01, NFR-USE-02; US-03, ADR-0008)
+
+Which links are refused is architecture.md §9.3, *Ruling (task #436)*. This is how it looks and what it says. **Built** (#436).
+
+**The reason** is one short phrase, the same everywhere. It names the first thing that stands in the way.
+
+| What stands in the way | Reason |
+|---|---|
+| `#`, `^`, `\|`, `[` or `]]` in the name (each by its own sign) | `# in the name`, `]] in the name` |
+| The same in a folder that the link would have to name | `# in a folder's name` |
+| A space at an end | `name starts with a space`, `name ends with a space`, `a folder's name starts with a space`, `a folder's name ends with a space` |
+| A heading with `#`, `\|`, `[` or `]]` | `# in the heading` |
+| A heading with `^` first, or `]` last | `heading starts with ^`, `heading ends with ]` |
+
+**In the completion list** the entry keeps its place in the ranking.
+
+```
+│ C notes   projects/C notes.md      │
+│ C# notes                           │
+│ cannot be linked: # in the name    │
+│ Cooking   Cooking.md               │
+```
+
+- **Told apart without colour** by its shape and its words: it has two lines, the name and then `cannot be linked: ` and the reason, where other entries have one. The second line starts under the name, is upright, and wraps (`white-space: normal`); it is never cut with an ellipsis, however narrow the list. It takes the place of the path or alias detail.
+- **Colour** only repeats it: both lines are `text-secondary` (8.32 light, 7.60 dark on the list's ground). While the entry is selected it takes the list's selection colours like any other, so no grey sits on the selection fill.
+- **Keyboard.** `↑` `↓` stop on it like on any entry, also when it is first and already selected. `↵` and a click write nothing, keep the typed text, add nothing to undo, close the list (it has to be closed by the code, since no edit closes it) and put the strip line below. `↵` adds no line break. Focus stays in the editor. **`Tab` does not accept a completion:** it is not bound, so it does what it does with no list open. (`inline-fields.md` gives it to the popup with `editor.completion-accept`, which is not built; when it is, this entry takes `Tab` as it takes `↵`.)
+- **Screen readers.** The option's name is the note's name followed by the whole second line, so the reason is heard before anything is pressed. It is not `aria-disabled`: choosing it answers. The strip line is announced once, politely.
+- **A heading** that cannot be linked is shown and chosen the same way, with its text as the first line.
+- **An alias** that would break the link is left out of the link without a word; `[[Note]]` is written and the entry looks as any other.
+
+**The strip line**, after choosing such an entry, pressing the chord or dropping a row: `“C# notes” cannot be linked: # in the name. Rename it outside Serat to link to it.` The quoted name is the file's, or the heading's text, escaped as untrusted text and cut at 40 characters with `…`. The second sentence is, by cause:
+
+| Cause | Second sentence |
+|---|---|
+| The file's name | `Rename it outside Serat to link to it.` |
+| A folder's name | `Rename the folder outside Serat to link to it.` |
+| A heading | `Change the heading to link to it.` |
+
+**When the index does not confirm the link.** Nothing is wrong in the text, but no form is confirmed. Which words apply depends on what came back:
+
+| What came back | In the completion list | The strip line |
+|---|---|---|
+| The index answers, and the link would lead to a file that differs from this one only in capitals (`Q.md` beside `q.MD`) | Refused: `cannot be linked: only capitals differ from Q.md` | `“q.MD” cannot be linked: only capitals differ from “Q.md”. Rename one of them outside Serat to link to it.` |
+| The index answers, and the link would lead to some other file | As any other entry | `“Alpha” was not linked: the link would lead to “projects/Alpha.md”. Try again.` |
+| No answer: the request failed, or the index knows no such file yet | As any other entry | `“Alpha” was not linked: Serat could not check where the link would lead. Try again.` |
+
+- **Capitals are lasting,** so that entry is shown refused like the others, and `cannot be linked` is said. The other two may not be there next time: the entry is not shown as refused, and the line says `was not linked`. A failed request therefore does not turn every entry into a refusal.
+- The other file's name, or its path where the name is the same, is escaped and cut as the first one is. The words hold also where only a folder's capitals differ.
+- **A folder is blamed only on an answer.** With none, a file in a folder that has a `#` gets the last row's words, not the folder's.
+- *Insert link*, the chord and a drop say the same lines. The tree's item is not greyed for any of them, since only the index can tell.
+
+**Choosing an entry that is not yet confirmed.** The list closes at once, the typed text stays, and then Serat asks once more. Nothing is shown while it asks. When it is confirmed and the person has done nothing meanwhile, the link is written.
+
+**When a line is shown: only for what the person did not do.**
+
+| Between the choice and the answer | Link | Line |
+|---|---|---|
+| Nothing, and the check fails | Not written | The line of the table above |
+| The person typed, moved the caret or selection, opened something else or covered the note | Not written | None, whatever the answer: they have moved on, and the text on screen shows that no link was made |
+| The note was changed from outside (a merge from disk), and the person did nothing | Not written | If the check failed, its line. If it succeeded: `“Alpha” was not linked: the note changed meanwhile. Choose it again.` |
+
+`outside Serat` stays only while `Rename` in Serat is greyed (`file-tree.md`); it goes when renaming is built.
 
 ## Keyboard map (both modes)
 

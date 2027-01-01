@@ -262,3 +262,18 @@ gone**, and citing one here as reassurance is how a race becomes permanent. That
 is kept because it does not decay; the running commentary on the gate's colour that used to
 sit beside it is gone, because it decayed five times — **including twice after its own
 author wrote the convention against it.**
+
+**`@codemirror/view` 6.43.15 (2027-01-01, task #460; FR-EDT-02, NFR-REL-01).** In 6.43.11
+a letter typed just after a scroll could land before the one typed first. On GitHub, at
+8eb4e3b (the same files as `main` at 6591b3b):
+
+- **Chromium on Linux** (Chrome for Testing 153, headless): the layout, start-up and
+  link-following projects of `ci.yml` passed, 129 cases. None of them is
+  written to provoke the fault.
+- **jsdom, on Ubuntu and on Windows:** all of Vitest passed, the regression test for the
+  fault among it (`app/src/editor/scrollBeforeInput460.test.ts`). jsdom is not a webview.
+
+The fault itself was provoked in Chromium on Linux on a development machine, not on GitHub:
+12 of 100 runs with 6.43.11, and 0 of 100 with 6.43.15. **Typing was not tested in any of the
+app's own webviews: not in WebView2, which is the one on Windows, nor in WebKitGTK or
+WKWebView.** A real input method was not tested either.

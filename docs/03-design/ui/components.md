@@ -42,6 +42,8 @@ Cited requirement IDs are the ones a component exists to satisfy; screen specs i
 
 **Status strip** (bottom of window, `typography.small`, mono for the hash/position fields): cursor `line:col` (mono), word count, index state (`Opening…`, with its reason when it has one / `Ready` / `Rebuilding…` / `Unavailable`; copy for `Opening` in `index-state-copy.md`, task #115 — never a blocking spinner over content, per architecture.md §9.1 "extraction/index state is shown on the file, not a global bar"; when `Unavailable` it is a button with a panel and `Try again`, `index-state-copy.md`, section *Index unavailable*), a failed save (never a successful one: `screens/editor.md`, *Saving and the status strip* and *The not-saved line*, the one strip item led by an `accent-error` dot besides the refused names), and two facts present only when true: the **refused-names count** (below) and **`index WAL pinned`** with its size (`IndexStatus.wal_pinned_bytes`; a quiet `text-secondary` fact, never an error, modal or colour alarm, and absent at `None`; NFR-PRF-03, NFR-REL-01). Facts read from the left; transient messages and the **theme control** (below) sit at the right end, the control last.
 
+**A note shown as plain text** (`screens/editor.md`, *A note shown as plain text*; #398): a quiet `text-secondary` fact in the strip, `this note is shown as plain text; typing and saving work` (`plain text` when compact), with no action, gone when the full layout returns.
+
 **Theme control** (`typography.small`, `ui`; specified in `index-state-copy.md`, section *The theme control*; NFR-USE-03, NFR-USE-01, NFR-USE-02, US-38). A text button, the last item at the right end of the strip: `Theme: System (dark)`, `Theme: System (light)`, `Theme: Light` or `Theme: Dark`. Each activation moves to the next of System, Light, Dark, and its accessible name says which comes next. No icon, menu or default binding; palette command `Theme: System / Light / Dark` (`theme.cycle`).
 
 **Refused-names count and panel** (`typography.small`, `ui`; specified in `screens/file-tree.md`, section *Names not shown*; FR-VLT-01, NFR-SEC-06, US-01). A text button in the strip, `N names not shown` (`1000+` at the cap, nothing at none or absent), led by a 6px `accent-error` dot, announced through a separate visually hidden polite `role="status"` node (1s-debounced; the button text itself updates immediately and is not inside the region). It toggles a non-modal `role="dialog"` panel (overlay chrome per §5: `bg-overlay`, hairline, `radius.md`, `elevation.overlay`) listing each refused path (mono) with its reason (ui, `text-secondary`). It lives in the strip rather than the tree because the tree can be collapsed and the strip cannot. It also carries notes (#402), with other text while there are any (`screens/unread-notes.md`); with refused names alone it is as written here. Palette command `Show names not shown` (`vault.refused-names`), no default binding.
@@ -233,7 +235,7 @@ Opening it has no default chord: `↵`/`Space` on the focused strip count, or th
 |---|---|
 | `⌘↵` | Follow link/URL under cursor — wikilink resolves in-app; web and email addresses open outside Serat (`screens/editor.md`, *Following a link*) |
 | `[` `[` + 2 chars | Opens the switcher inline, in link mode |
-| `Tab` | Accept completion, only while a completion popup is open (`screens/inline-fields.md`) |
+| `Tab` | Accept completion, only while a completion popup is open (`screens/inline-fields.md`; not built: until then `↵` and a click accept) |
 
 ### Local to a query table cell (`when` a cell is focused; `screens/table-cell-edit.md`, not built yet)
 
@@ -366,4 +368,5 @@ No new token. Reused: the completion popup of `[[`, the status dot (§6), the ov
 | Cell editor | text, number, date (one-line input in the row); choice list (enumeration, boolean) |
 | Cell mark | writing (brass dot), refused (rust dot and dashed underline), read-only (dashed focus ring) |
 | Cell message | the full-text box of a windowed table, in refusal colours, with action buttons |
+| Completion entry that cannot be linked | `screens/editor.md`, *A link that cannot be written*: two lines (name, then the reason, wrapped), `text-secondary` unless selected; chosen, it writes nothing and says why on the strip |
 | Type warnings bar | `screens/type-warnings.md`: the query warning band docked at the bottom of the editor pane; closed, open, types updating, as last saved |
