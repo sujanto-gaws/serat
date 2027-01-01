@@ -929,11 +929,11 @@ rust-core-dev built the mechanism and code-reviewer has read it; neither has rea
 
 ## Amendment 10 (2026-12-31, task #259): the confinement on macOS
 
-**Status: proposed; nothing of it is built. The probes ran twice on hosted Macs (§8 and §9), and two rulings of the second run are not tried yet.** It is accepted when these are there: rust-core-dev and test-engineer have read it; the hosted runs of §7 are green on an Apple-silicon and on an Intel image; §5 is measured and decided; and one session on a real Mac under a standard account has passed (§7). Until then no macOS release may extract, and `link_only` does not pass the P2 gate (decision 5) · **Serves:** NFR-SEC-03, FR-BIN-05, FR-BIN-07, NFR-REL-03, FR-PLT-01 · **Honours:** ADR-0004, C-02, design goal 5
+**Status: proposed; nothing of it is built. The third run of the probes on hosted Macs is the first in which all pass, on both images (§10).** Three things are open before anything can be accepted: the owner's answer on the memory fault (§5, point 5), the product code with the probes that need it, and the session on a real Mac. It is accepted when these are there: rust-core-dev and test-engineer have read it; the hosted runs of §7 are green on an Apple-silicon and on an Intel image; §5 is measured and decided; and one session on a real Mac under a standard account has passed (§7). Until then no macOS release may extract, and `link_only` does not pass the P2 gate (decision 5) · **Serves:** NFR-SEC-03, FR-BIN-05, FR-BIN-07, NFR-REL-03, FR-PLT-01 · **Honours:** ADR-0004, C-02, design goal 5
 
-**How far each claim can be trusted.** *Read* means read by the architect on 2026-12-31 in Apple's published source or in the other source named (*Amendment tested against*). The shipped system can differ from it. ***Unverified*** means recalled from memory. *Run* means seen in a run of §8 or §9. *Tried on Linux* means what it says: it shows that the idea works, not that it works on macOS.
+**How far each claim can be trusted.** *Read* means read by the architect on 2026-12-31 in Apple's published source or in the other source named (*Amendment tested against*). The shipped system can differ from it. ***Unverified*** means recalled from memory. *Run* means seen in a run of §8, §9 or §10. *Tried on Linux* means what it says: it shows that the idea works, not that it works on macOS.
 
-**The ruling in short.** The supervisor starts each worker through a step that closes every descriptor it was not meant to have, and then `/usr/bin/sandbox-exec` with a deny-by-default profile. The worker then takes away its own right to open anything, start anything and grow past its memory limit, and proves all of it before it says `Hello`. No `unsafe` and no new package is needed for this. The crash reports are kept away by a stderr that nobody can read (§5), and a package is asked for only if that fails.
+**The ruling in short.** The supervisor starts each worker through a step that closes every descriptor it was not meant to have, and then `/usr/bin/sandbox-exec` with a deny-by-default profile. The worker then takes away its own right to open anything, start anything and grow past its memory limit, and proves all of it before it says `Hello`. No `unsafe` and no new package is needed for this. The reports of the two crashes a document can cause at will are kept away by a stderr that nobody can read (§5; *run*). The report of a memory fault is not, and that is the owner's to decide.
 
 ### 1. The mechanism: two barriers that do not depend on each other
 
@@ -950,13 +950,13 @@ rust-core-dev built the mechanism and code-reviewer has read it; neither has rea
   - *Why `exec -c`* (2027-01-01, a finding of rust-core-dev). Bash is started with an empty environment and makes variables of its own. With a plain `exec` it hands on `PWD` and `SHLVL`, and `PWD` is the supervisor's working folder, which can hold the user's name. `-c` starts the program with no environment at all. *Rejected:* `unset PWD SHLVL`, because it names what one version of bash sets, and another may set more.
   - **The supervisor starts it in `/`,** as `process.rs` does for every worker on Linux, because a program inherits the folder itself too, whatever its environment says.
   - *Why a shell is acceptable here.* It runs before the sandbox and has nothing of the document: its text is fixed, it is given no environment, and what follows comes as arguments that it only passes on. It has one thread, so nothing opens a descriptor between the closing and the `exec`.
-  - *Tried on Linux* with bash 5.2: descriptors 9, 131 and 200 were closed; arguments with spaces, `$(id)` and `*` arrived unchanged; the process id stayed; about 7 ms for each start. Under a load of three threads 239 of 300 plain starts had a foreign descriptor, and 0 of 300 with the step. With `exec -c` the program got no variable, in `/` and elsewhere; with `exec` it got `PWD` and `SHLVL`. Apple's bash 3.2 has `-c` with the same meaning (*read*). That the whole step does the same there is *unverified*.
+  - *Tried on Linux* with bash 5.2: descriptors 9, 131 and 200 were closed; arguments with spaces, `$(id)` and `*` arrived unchanged; the process id stayed; about 7 ms for each start. Under a load of three threads 239 of 300 plain starts had a foreign descriptor, and 0 of 300 with the step. With `exec -c` the program got no variable, in `/` and elsewhere; with `exec` it got `PWD` and `SHLVL`. Apple's bash 3.2 does the same (*run*, §10).
   - If `/bin/bash` is missing or the step fails, the worker does not start (§6).
-- `sandbox-exec` applies the profile to itself and then becomes the worker by `exec`, so the process id stays the same and the supervisor's kill reaches the worker (*run*, without the closing step).
+- `sandbox-exec` applies the profile to itself and then becomes the worker by `exec`, so the process id stays the same (*run*, with the closing step) and the supervisor's kill reaches the worker (*run*, without it).
 - **stderr is a pipe whose reading end is closed.** §5 says why. The supervisor makes it once, writes a byte to it before each start, which must fail with `EPIPE`, and makes a new one if it does not.
 - Everything not allowed is refused: the network, name lookup, every system service reached by a Mach message, reading and writing files, starting programs, and signals to other processes.
 
-The third draft of the profile. The lines that no run needed are gone (§9), and the read of `/dev/fd` is new and not tried:
+The third draft of the profile. It is enough, and each of its lines is needed, on both images (*run*, §10):
 
 ```
 (version 1)
@@ -1053,20 +1053,21 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 
 **What macOS keeps.** When a process ends by an abort or a memory fault, the kernel asks the system's crash reporter for a report (*read*). The profile and the limits cannot stop that, because the kernel does it and not the worker. The report is a text file under `~/Library/Logs/DiagnosticReports`. It holds the call stack as addresses, the loaded programs, a summary of the memory map and the values of the processor's registers, **and not the contents of the stack or the heap.** It is sent to Apple only if the user has agreed to share analytics. The folder, the registers, and that a marker on the stack and the heap does not appear are *run* (§9); the rest after the first sentence is *unverified*.
 
-**So a report can hold document text in its registers:** the whole marker of 64 bytes in the test, and at most about 230 bytes by the size of the registers on Apple silicon (computed). That is much less than a Windows dump, but it is not nothing, and a hostile file can cause an abort at will, by passing the memory limit or by overflowing the stack.
+**So a report can hold document text in its registers:** the whole marker of 64 bytes in the test, and more by calculation: about 230 bytes on Apple silicon and 120 on Intel (§10, *How much text*). That is much less than a Windows dump, but it is not nothing, and a hostile file can cause an abort at will, by passing the memory limit or by overflowing the stack.
 
 **Ruling.**
 
 1. Serat changes no crash-report setting of the machine.
 2. **The two crashes a document can cause at will, the failed allocation and the stack overflow, must leave no report that holds any piece of the document,** register values included.
 3. **The worker ends before it can abort: the broken stderr.** In both crashes Rust writes a message to stderr first and aborts afterwards (*read*; the messages were seen in probe 6). stderr is a pipe that nobody can read any more, and `SIGPIPE` has its default effect since the failed `exec` of §1. So the write itself ends the worker. The kernel asks for a crash report only for signals marked as leaving a core, and `SIGPIPE` is not one of them (*read*).
+   - *Run* on both images (§10): all 20 such crashes ended by `SIGPIPE` and left no report; with the reading end open the same worker aborted and left one.
    - *Tried on Linux* with Rust 1.92 and no `unsafe`: the failed allocation and the stack overflow both end by `SIGPIPE` and not by `SIGABRT`. With the reading end still open, or without the failed `exec`, both abort. So each half is needed, and the check before `Hello` sees only the first.
    - *The second half rests on what Rust's library does,* not on a promise: its manual says only that a failed `exec` may have changed how signals are handled. The toolchain is pinned. Probe 8 must run again when the pin moves, and an ordinary test on Linux guards it in every `ci` run.
    - *The worker must stay single-threaded while it parses.* macOS gives the signal to any thread of the process, and the writing one could reach the abort first (*read*). It has one thread today, as Linux demands.
    - *A library that prints to stderr would end the worker* on a good document. Nothing was found in the parsers in use that prints on the way a worker takes (*read* by search). Serat's own panic messages are switched off already. Probe 11 would show it.
    - *What the supervisor sees* is `SIGPIPE`, for both crashes, and it answers `Crashed`. Nothing is lost: an abort after a refused allocation is `Crashed` today on Linux too, and the contract handles it like `MemoryExceeded`.
    - *Not covered:* an abort without a message, by a library that calls it directly. None was found in the parsers in use.
-4. Probe 8 measures it, and decides:
+4. Probe 8 measures it, and decides. **The third run gave the first row, so nothing is added:**
 
 | Reports of the worker's abort and overflow | Then |
 |---|---|
@@ -1083,7 +1084,37 @@ Only then does it report `Enforcement::Os`. The bind and the open are attempts b
 
 **Other ways without a package, looked at and not taken:** an allocator of our own needs `unsafe`; the hook for a failed allocation is not in stable Rust; no limit and no profile rule stops the report; a system-wide setting is excluded by point 1.
 
-5. **A memory fault: the owner's decision, open, and ready to be asked.** All 10 of 10 reports held the whole marker (§9). None of the ways above prevents it. The owner decides before a macOS release may extract (NFR-SEC-03). Such a fault needs a flaw in a parser or in Rust, not only a hostile file. It can leave a report with register values, on the user's machine, outside the vault, and deleting `.serat/` does not remove it. *Recommended:* accept it as a known remainder. Nobody can cause it without such a flaw, the amount is small, and the report stays on the user's own machine unless the user shares it.
+5. **A memory fault: the owner's decision, open.** All 20 of 20 left a report, and each held the whole marker (§10). The broken stderr does not help here, because nothing is written before such a fault. The owner decides before a macOS release may extract (NFR-SEC-03). What is asked, with the ways out and their price, is below.
+
+#### The question for the owner (a draft; nothing of it is decided)
+
+> Serat reads PDF, Office, e-book, mail and CSV files in a separate, locked-down helper program. If a programming error makes that helper touch memory it must not, macOS stops it and saves a crash report in your user folder. The report can hold a small piece of the document that was being read. It is a text file outside your vault, and deleting Serat's data does not remove it. As far as we know, it goes to Apple only if you have agreed to share crash data with them.
+>
+> **How much:** in our test the report held all 64 characters we had planted, every time. That test kept them where the report looks, on purpose. So it shows that such text can get into a report, and not how often a real crash would put it there. By calculation it can be about 230 characters on a Mac with Apple's chip and about 120 on one with Intel's.
+>
+> **How likely:** we think it is rare, but we cannot give a number. A damaged or hostile file alone is not enough; it needs an error in a package we use, or in Rust itself.
+>
+> **May a macOS release read documents with this known risk?**
+
+| Answer | What happens |
+|---|---|
+| **A. Yes, as a known risk** *(recommended)* | Nothing is built for it. It is written down in the threat model and in the release notes. The rest of this amendment goes on |
+| **B. Prevent it, with one `unsafe` statement** | The helper installs its own handler for memory faults, which writes to the broken stderr and so ends the worker as in point 3. No new package, but a second exception to the owner's rule against `unsafe`. It is not tried: it needs a small trial, a review and one more Mac run, and it may turn out not to work |
+| **C. Delete the report afterwards** | No `unsafe` and no package. Serat looks for the report of its own helper after such a crash, and at its next start, and deletes it. macOS writes it some seconds later, so it exists for a while and may have been sent by then. Serat would delete a file outside the vault, which it does nowhere else |
+| **D. No document reading on the Mac** | No risk. On a Mac, PDF, Office, e-book, mail and CSV files can be linked and opened, but search does not find their text. This changes FR-BIN-05 and the P2 gate for macOS, so the requirements have to say it |
+
+**`signal-hook` is not an answer to this question** (*read*, 0.4.7 and its `signal-hook-registry` 1.4.9). Its safe functions refuse `SIGSEGV` and `SIGILL`. The function without that check is `unsafe` too, and its handler does not ask for the separate stack (`SA_ONSTACK`), so the stack overflow would lose the cover it has now. It stays the way out for an abort without a message (above), which is a different case. So B is a direct call of `sigaction` through `libc`, which is in the tree already, for the signals of a memory fault (`SIGSEGV`, `SIGBUS`), on the separate stack that Rust sets up.
+
+**Looked at and not offered: letting the shell ignore the signal** (`trap '' SEGV` in the closing step), which needs neither a package nor `unsafe`. An ignored signal is handed on to the worker, and the kernel drops it then (*read*), so the worker would repeat the fault until the clock ends it. But Rust sets up its own handling of a stack overflow only if the signal is not ignored. *Tried on Linux* (Rust 1.101): with the trap the overflow ends without the message that the broken stderr rests on. It would give up the cover for a crash that any file can cause, for one that needs a flaw.
+
+**How likely a memory fault is.**
+
+- *Serat's own code:* `unsafe` is forbidden in the whole workspace, so the compiler refuses what could cause one.
+- *The packages change that.* The PDF reader (`lopdf`), the XML reader (`quick-xml`), and two unpackers (`miniz_oxide`, `weezl`) forbid `unsafe` too. But these have `unsafe` of their own and get bytes of the document: `zip`, `flate2`, `brotli-decompressor`, `encoding_rs`, `memchr`, the checksum and cipher packages, and Rust's own library. `blake3`, which hashes the whole file, is C on Apple silicon and assembler on Intel. Those are small, widely used packages, and an error in any one is enough.
+- *What is known:* the RustSec database of 2026-12-30 has no open notice for any version in the worker's tree. One of the older, mended ones is about memory corruption: `nix`, mended in 2021. That says what was found, and not that nothing is there. The PDF reader has a short, repeatable random test; no reader is fuzzed.
+- *One worker reads one file,* so a report can hold text of that file only. The result is kept, so the same file does not crash it again at every start.
+
+**Why A.** Nobody can cause it without such a flaw; the amount is small; the report stays on the user's own machine unless the user shares it. Someone who can use such a flaw gains next to nothing from a report on the victim's disk. B is the next best, because it prevents the report and C only removes it. It is worth its price if the owner wants no document text outside the vault at all.
 
 **The requirement.** NFR-SEC-03 has this clause since PRD v1.32. What "any piece" means in a test is in §7, probe 8: a shorter piece cannot be told from chance.
 
@@ -1287,6 +1318,47 @@ The early refusal is no fault of the confinement, but a large document may fail 
 | N2: count only memory faults that ended by signal 11 | Accepted. In this run all did |
 | N3, N4, N5 | Accepted |
 
+### 10. The third run: what it proves, and what stays open
+
+**Run 53172286110 at ac04312** (2027-01-01): macOS 15.8.3, Apple silicon and Intel, an administrator's account, system integrity protection off on both, Rust 1.92. All 13 tests passed on both. Only the probes ran, no other job of `ci`.
+
+**Both rulings of §9 work on macOS,** without a package and without `unsafe`.
+
+| Probe | What the run proves, on both images | What stays open |
+|---|---|---|
+| 0, 14 | Form 1 for `/` is enough. Everything tried below `/` is refused; `/` shows the names every Mac has, and with the limits not even those | Other versions of macOS |
+| 1, 2 | TCP, UDP, a name lookup and `curl` are refused, each with its control | Nothing for this macOS |
+| 3, 4, 5 | Files, programs and duplicates are refused with the errors of the table, by each barrier alone and by both | Nothing for this macOS |
+| 6 | Memory ends at 309 to 385 MiB on Apple silicon and 471 to 512 MiB on Intel: next to no overshoot | Whether real documents fit, above all on Apple silicon (probe 11) |
+| 7 | (b): the CPU limit ends a worker | (a), (c) and (d): the deadline, and a supervisor that dies. They need the product code |
+| 8, the two ordinary crashes | **No report from 10 workers on each image,** five for each crash. All ended by `SIGPIPE`. The controls before and after left one, and so did the same worker with a readable stderr | The product's worker; an abort without a message (§5, point 3). A report that could not be read would have counted as none (the reviewer's S1); each worker's end by `SIGPIPE` speaks against it |
+| 8, the memory fault | **A report in 10 of 10 on each image, each with the whole marker** | The owner's answer. A real bad access: here the signal came from outside, and a real one's report may have other fields, such as the address |
+| 9 | Through the closing step **0 of 1,000 starts** had a foreign descriptor; without it 375 on Apple silicon and 550 on Intel. No variable arrives. The process id stays. The worker's check refuses a foreign descriptor and a readable stderr | 0 of 1,000 is below about 3 in 1,000, and no proof. 375 and 550 say that the test hits the gap, and are no rate for the app |
+| 10 | Each line of the profile is needed | The refusals of §6, which need the product code |
+| 11 | Not run | All of it: the real readers |
+| 12 | `scutil`, `pbpaste` and the lookup tool fail for want of the rule. A program started through `launchctl` does not start | Whether our profile alone stops `launchctl` (§7) |
+| 13 | Signals are refused. `kern.hostname` cannot be read | That `hw.ncpu` can be read under our own profile was not tried, so there the refusal of `sysctl` may have another cause. The arm with the one denial is sound |
+
+*A label in the log is wrong:* "descriptor 131 handed on". 131 is one of the runner's own five, so the deliberate one got 132. The step closes both, and the check and `lsof` list both, so the result holds (code-reviewer).
+
+*The closing step costs* 3.4 ms for each start on Apple silicon and 6 ms on Intel. From the start to the end of the worker's checks it is 15 and 33 ms (medians of 20).
+
+**How much text a report held.** Counted in both logs:
+
+| Crash | Apple silicon | Intel |
+|---|---|---|
+| Memory fault, confined, 10 runs each | 64 bytes, in `x21` to `x28` | 64 bytes, in `r12` to `r15`, `rbx`, `rcx`, `rdx`, `rsi` |
+| Failed allocation, unconfined control | 56 bytes | 16 bytes |
+| Stack overflow, unconfined control | 48 bytes | 8 bytes |
+
+- **64 bytes is no ceiling. It is the whole marker,** which the test program keeps in eight registers on purpose. Nothing larger was there to be found.
+- **The ceiling is a calculation:** every ordinary register full of text. That is 29 registers or 232 bytes on Apple silicon, and 15 or 120 bytes on Intel. With the registers that hold addresses, which a wild jump or a bad address can fill with text too, it is 272 and 144.
+- **The calculation rests on one thing that is *unverified*:** that a report lists no vector registers. Text is often copied through them, and they would add 512 bytes on Apple silicon and at least 256 on Intel. The log prints only what was found, not which fields a report has. **The next Mac run is to print the names of the fields under `threadState`, without values.** If vector registers are among them, the question to the owner gets the larger figure.
+- No piece of 8 bytes or more was found outside the registers, in any report that was searched. The marker was on the stack and on the heap each time.
+- **How often a real fault would have document text in its registers was not measured.**
+
+**What a hosted Mac cannot show, and the session on a real Mac must** (§7): system integrity protection on; a standard account; the app started from `/Applications` and from the folder it was downloaded to; whether a report is offered for sending, and what it holds then. **What hosted Macs can show and have not yet:** the product's worker with the probes that need it (7, 10, 11), a real bad access, and other versions of macOS.
+
 ### Consequences of the amendment
 
 - **Positive.** Extraction becomes possible on macOS without `unsafe`, without a new package and before Serat can sign. The block on the network no longer rests on one mechanism.
@@ -1318,7 +1390,8 @@ The strongest objection is the architect's own: the main tool is deprecated and 
 - **This repository** at f515e8d: `process.rs`, `child.rs` and `windows.rs` of `serat-extract`, and `sandbox.rs` and `worker.rs` of `serat-extract-worker`.
 - **Read for §8** on 2027-01-01: the two logs of run 53047859924 and the probes at c2f57da; `posix_spawn.c` of Apple's `Libc` as released with macOS 15.0 to 15.6, and its `main`; `exec.c` as released with 15.6; the process code of Rust's standard library (1.101, not the pinned 1.92).
 - **Read for §9** on 2027-01-01: the three logs of run 53061387099 and the probes at a40b028; `signalvar.h`, `kern_sig.c` and `kern_exit.c` of `xnu` (`main`), `sys_generic.c` and `sys_pipe.c` of 11417.140.69; `abort.c` of `Libc` 1698.140.3; `signal-hook` 0.4.7 and `signal-hook-registry` 1.4.9 from crates.io; how Rust's library (1.101) makes pipes and sockets; `exec.def` and `variables.c` of Apple's `bash` 3.2 (`main`). **Tried on Linux:** the broken stderr with Rust 1.92, and the closing step with bash 5.2, with `exec` and with `exec -c`.
-- **Not done:** the architect ran nothing on a Mac, no manual page of `sandbox-exec` could be read, and the closing step, the broken stderr, the read of `/dev/fd` and the shorter profile have not run on macOS.
+- **Read for §10 and the owner's question** on 2027-01-01: the two logs of run 53172286110 and the probes at ac04312; `threadsignal` in `kern_sig.c`; `signal-hook-registry` 1.4.9; the worker's dependency tree for both kinds of Mac and the sources of its packages, searched for `unsafe` and C; the RustSec database of 2026-12-30. **Tried on Linux:** a stack overflow with `SIGSEGV` ignored, with Rust 1.101 and not the pinned 1.92.
+- **Not done:** the architect ran nothing on a Mac, and no manual page of `sandbox-exec` could be read. No crash report was seen whole. Answer B of the question was not tried anywhere.
 
 ### Brief for rust-core-dev
 
@@ -1331,5 +1404,7 @@ Three changes, in this order. Each cites #259, NFR-SEC-03 and this amendment. No
    - `tests/switch.rs` covers the new feature as it does `windows-workers`.
    - Linux and Windows behave as before.
 3. **The tests:** all probes of §7 against the real code, those of 7, 10 and 11 that the first change left out included, the digest of the profile, and one test for each refusal of §6 that asserts the `detail` and that no process is left.
+
+**After the third run** (§10): print the names of the fields under `threadState`, without values, in the next run.
 
 Done when the job is green on both images. The run numbers are then recorded here by the architect. The feature stays off.
