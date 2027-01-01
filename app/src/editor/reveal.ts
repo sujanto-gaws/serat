@@ -30,6 +30,7 @@ import type { EditorState, Range, Text } from "@codemirror/state";
 import { Decoration, ViewPlugin, WidgetType, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
 
 import { SERAT_REVEALABLE_NODE_TYPES } from "@/editor/mdExtensions";
+import { destinationNode } from "@/editor/linkDestination";
 
 export interface Span {
   from: number;
@@ -181,9 +182,12 @@ export function scanReveal(state: EditorState, ranges: readonly Span[], selected
           return;
         }
         const isCustom = SERAT_REVEALABLE_NODE_TYPES.has(name);
-        // The `(url)` of `[text](url)` is syntax too: it shows only on a revealed line (editor.md, Inline).
-        const linkParent = node.node.parent?.name === "Link" || node.node.parent?.name === "Image";
-        const isLinkUrl = (name === "URL" || name === "LinkTitle") && linkParent;
+        // The `(url)` of `[text](url)` is syntax too: it shows only on a revealed line (editor.md, Inline). Only
+        // the destination: an address in the label is the link's text (#457).
+        const parent = node.node.parent;
+        const linkParent = parent?.name === "Link" || parent?.name === "Image";
+        const isLinkUrl =
+          linkParent && (name === "LinkTitle" || (name === "URL" && destinationNode(parent!)?.from === node.from));
         const isStandard = isStandardMarkNode(name) || isLinkUrl;
         if (!isCustom && !isStandard) {
           return;

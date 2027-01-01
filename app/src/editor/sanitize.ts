@@ -178,6 +178,11 @@ function sanitizeElement(doc: Document, el: Element): Node | null {
     }
 
     if (tag === "A" && name === "href") {
+      const scheme = /^\s*([a-z][a-z0-9+.-]*:)/i.exec(attr.value)?.[1].toLowerCase();
+      // That an address was dropped, and whether it had a scheme, is remembered with nothing of the address, so
+      // that a click can say so.
+      if (scheme && !isHttpLikeUrl(attr.value)) out.setAttribute("data-refused", "scheme");
+      else if (!scheme && attr.value !== "" && !attr.value.startsWith("#")) out.setAttribute("data-refused", "path");
       if (isDangerousUrlScheme(attr.value)) continue; // javascript:/data:/vbscript:
       // Anything that is not recognisably http(s)/mailto or an in-app
       // wikilink target is dropped rather than guessed at — an <a> with no
