@@ -8,10 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::cli::Boot;
+use crate::index::IndexOpen;
 use crate::ipc::{
-    CreateFolderArgs, ExternalChange, FlushAckArgs, IndexState, IoCause, IpcError, NoteBufferArgs,
-    OpenVaultArgs, OpeningReason, Patch, Pos, ReadFileArgs, RetryIndexArgs, SavePatchArgs,
-    TreeMessage, VaultFolderProblem, WriteFileArgs,
+    AcceptVaultFolderArgs, CreateFolderArgs, ExternalChange, FlushAckArgs, IndexState, IoCause,
+    IpcError, NoteBufferArgs, OpenVaultArgs, OpeningReason, Patch, Pos, ReadFileArgs,
+    RebaseBufferArgs, RetryIndexArgs, SavePatchArgs, TreeMessage, VaultFolderProblem,
+    WriteFileArgs,
 };
 use crate::settings::Settings;
 use crate::startup::Startup;
@@ -201,6 +203,37 @@ impl Open {
                 std::fs::remove_file(entry.path()).expect("token");
             }
         }
+    }
+
+    /// Take the vault's folder away and put another at its path, holding `files`.
+    fn stranger(&self, files: &[(&str, &str)]) -> u32 {
+        self.move_away();
+        self.lost(VaultFolderProblem::Missing);
+        // Made beside and moved in, so that no check sees it half filled.
+        let beside = self.dir.join("stranger");
+        std::fs::create_dir(&beside).expect("stranger");
+        for (name, text) in files {
+            std::fs::write(beside.join(name), text).expect("stranger");
+        }
+        std::fs::rename(&beside, &self.root).expect("in place");
+        wait_until("not recognised", || {
+            matches!(
+                self.folder(),
+                Some(VaultFolderProblem::NotRecognised { .. })
+            )
+        });
+        match self.folder() {
+            Some(VaultFolderProblem::NotRecognised { seen }) => seen,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn accept(&self, seen: u32, open_notes: &[&str]) -> Result<bool, IpcError> {
+        self.state.accept_vault_folder(&AcceptVaultFolderArgs {
+            vault_id: self.vault_id.clone(),
+            seen,
+            open_notes: open_notes.iter().map(|&note| note.to_owned()).collect(),
+        })
     }
 
     fn changes(&self) -> Vec<ExternalChange> {
@@ -961,4 +994,326 @@ fn nothing_new_is_made_while_the_folder_is_not_recognised() {
         VaultFolderProblem::NotRecognised { seen: 1 },
         IoCause::VaultFolderNotRecognised,
     );
+}
+
+/// An opener that fails, so that there is something to try again.
+struct NoIndex;
+
+impl IndexOpen for NoIndex {
+    fn open(&mut self, _root: &Path, dir: &Path, publish: &dyn Fn(IndexState)) {
+        publish(IndexState::Unavailable {
+            message: "no index".to_owned(),
+            path: dir.display().to_string(),
+        });
+    }
+
+    fn into_handle(self) -> Option<serat_index::IndexHandle> {
+        None
+    }
+
+    fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
+        let _ = observer;
+    }
+
+    fn expect_folder(&mut self, vault: Arc<serat_vault::Vault>) {
+        let _ = vault;
+    }
+}
+
+/// A vault with one proof, here no identity at the opening, which has had a `.serat/`.
+fn one_proof(name: &str, hang: &Hang, open: impl FnOnce(&AppState, String) -> String) -> Open {
+    let dir = Open::fixture(name);
+    std::fs::create_dir(dir.join("vault/.serat")).expect(".serat");
+    let root = dir.join("vault");
+    let state = Arc::new(
+        AppState::with_settings(
+            Arc::new(Startup::begin()),
+            Boot::default(),
+            Settings::default(),
+        )
+        .with_walk_gate(Duration::ZERO)
+        .with_open_hooks(OpenHooks {
+            no_identity: true,
+            folder_timing: Some((EVERY, Duration::from_secs(60))),
+            folder_probe: Some(hang.hook()),
+            ..OpenHooks::default()
+        }),
+    );
+    let vault_id = open(&state, root.display().to_string());
+    Open {
+        dir,
+        root,
+        state,
+        vault_id,
+        changes: Arc::default(),
+    }
+}
+
+fn is_empty(dir: &Path) -> bool {
+    std::fs::read_dir(dir).expect("dir").next().is_none()
+}
+
+/// Rule 1: a vault with one proof whose folder comes back empty is not recognised, and
+/// nothing is made in it.
+#[test]
+fn an_empty_folder_in_place_of_a_one_proof_vault_is_not_it() {
+    let hang = Hang::default();
+    let open = one_proof("one-proof", &hang, |state, root| {
+        state
+            .open_vault(OpenVaultArgs { root })
+            .expect("open")
+            .vault_id
+    });
+    open.ready();
+
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    std::fs::create_dir(&open.root).expect("the mount point");
+    open.lost(VaultFolderProblem::NotRecognised { seen: 1 });
+    std::thread::sleep(EVERY * 10);
+    assert!(is_empty(&open.root));
+
+    std::fs::remove_dir(&open.root).expect("the mount point goes");
+    open.move_back();
+    open.back();
+}
+
+/// The same before any check has noticed: a try makes no index there.
+#[test]
+fn a_try_makes_no_index_in_an_empty_folder() {
+    let hang = Hang::default();
+    let open = one_proof("one-proof-try", &hang, |state, root| {
+        state
+            .open_vault_with(OpenVaultArgs { root }, NoIndex)
+            .expect("open")
+            .vault_id
+    });
+    let why = || match open.state.index_status().state {
+        IndexState::Unavailable { message, .. } => Some(message),
+        _ => None,
+    };
+    wait_until("no index", || why().is_some());
+
+    let checks = hang.reached.load(Ordering::SeqCst);
+    hang.set(true);
+    wait_until("the held check", || {
+        hang.reached.load(Ordering::SeqCst) > checks
+    });
+    open.move_away();
+    std::fs::create_dir(&open.root).expect("the mount point");
+    open.try_again().expect("try");
+    wait_until("the try ends", || {
+        why().is_some_and(|message| message != "no index")
+            || matches!(open.state.index_status().state, IndexState::Ready { .. })
+    });
+    assert!(
+        is_empty(&open.root),
+        "something was made in the empty folder"
+    );
+    assert!(why().is_some(), "{:?}", open.state.index_status().state);
+    hang.set(false);
+}
+
+fn refused_for_no_note(answer: Result<bool, IpcError>) {
+    assert!(
+        matches!(
+            answer,
+            Err(IpcError::Io {
+                cause: Some(IoCause::NoNoteToCheck),
+                ..
+            })
+        ),
+        "{answer:?}"
+    );
+}
+
+/// Rule 6: a copy the user vouches for is used, and saved to.
+#[test]
+fn an_accepted_copy_is_used_and_saved_to() {
+    let open = Open::quick("accept");
+    let base = open.pane();
+    let seen = open.stranger(&[(NOTE, "one\n")]);
+    assert!(open.accept(seen, &[NOTE]).expect("accept"));
+    open.back();
+    open.save(&base, "two").expect("save");
+    assert_eq!(
+        std::fs::read_to_string(open.root.join(NOTE)).expect("note"),
+        "two\n"
+    );
+    wait_until("a token", || token_there(&open.root));
+    std::thread::sleep(EVERY * 6);
+    assert_eq!(open.folder(), None);
+}
+
+#[test]
+fn a_folder_without_the_open_note_is_not_accepted() {
+    let open = Open::quick("accept-empty");
+    open.pane();
+    let seen = open.stranger(&[]);
+    let answer = open.accept(seen, &[]);
+    assert!(
+        matches!(answer, Err(IpcError::NotFound { ref path }) if path == NOTE),
+        "{answer:?}"
+    );
+    assert!(is_empty(&open.root));
+    assert_eq!(
+        open.folder(),
+        Some(VaultFolderProblem::NotRecognised { seen })
+    );
+}
+
+/// A note only the page knows of is looked for too.
+#[test]
+fn a_note_the_page_names_is_looked_for() {
+    let open = Open::quick("accept-named");
+    let seen = open.stranger(&[(NOTE, "one\n")]);
+    let answer = open.accept(seen, &[NOTE, "b.md"]);
+    assert!(
+        matches!(answer, Err(IpcError::NotFound { ref path }) if path == "b.md"),
+        "{answer:?}"
+    );
+    // A disk that answers with an error says so in its own words.
+    let answer = open.accept(seen, &[&format!("{}.md", "n".repeat(300))]);
+    assert!(
+        matches!(answer, Err(IpcError::Io { cause: None, .. })),
+        "{answer:?}"
+    );
+    assert!(open.accept(seen, &[NOTE]).expect("accept"));
+    open.back();
+}
+
+#[test]
+fn with_no_note_to_look_for_nothing_is_accepted() {
+    let open = Open::quick("accept-none");
+    let seen = open.stranger(&[(NOTE, "one\n")]);
+    refused_for_no_note(open.accept(seen, &[]));
+    assert!(!open.root.join(".serat").exists());
+}
+
+#[test]
+fn a_note_deleted_before_the_loss_is_not_one_to_look_for() {
+    let open = Open::quick("accept-deleted");
+    open.pane();
+    std::fs::remove_file(open.root.join(NOTE)).expect("delete");
+    wait_until("the deletion", || {
+        open.changes()
+            .iter()
+            .any(|c| matches!(c, ExternalChange::Deleted { .. }))
+    });
+    let seen = open.stranger(&[]);
+    refused_for_no_note(open.accept(seen, &[]));
+}
+
+/// The press accepts the folder the user was shown, and no later one.
+#[test]
+fn an_old_number_accepts_nothing() {
+    let open = Open::quick("accept-old");
+    let seen = open.stranger(&[(NOTE, "one\n")]);
+    assert!(!open.accept(seen + 1, &[NOTE]).expect("a later number"));
+    assert!(matches!(
+        open.state.accept_vault_folder(&AcceptVaultFolderArgs {
+            vault_id: "v0".into(),
+            seen,
+            open_notes: vec![NOTE.into()],
+        }),
+        Err(IpcError::VaultNotFound { .. })
+    ));
+    std::fs::remove_dir_all(&open.root).expect("the stranger goes");
+    open.move_back();
+    open.back();
+    assert!(!open.accept(seen, &[NOTE]).expect("after the return"));
+}
+
+/// A swap between the look for the notes and the acceptance.
+#[test]
+fn a_folder_swapped_while_it_is_accepted_is_left_alone() {
+    let swap: Arc<Mutex<Option<Box<dyn Fn() + Send>>>> = Arc::default();
+    let hook = Arc::clone(&swap);
+    let open = Open::new(
+        "accept-swap",
+        OpenHooks {
+            folder_timing: Some((EVERY, Duration::from_secs(30))),
+            before_accept: Some(Arc::new(move || {
+                if let Some(swap) = hook.lock().expect("swap").take() {
+                    swap();
+                }
+            })),
+            ..OpenHooks::default()
+        },
+    );
+    let seen = open.stranger(&[(NOTE, "one\n")]);
+    let (root, aside) = (open.root.clone(), open.dir.join("looked-at"));
+    *swap.lock().expect("swap") = Some(Box::new(move || {
+        std::fs::rename(&root, &aside).expect("aside");
+        std::fs::create_dir(&root).expect("empty");
+    }));
+    assert!(!open.accept(seen, &[NOTE]).expect("swapped"));
+    wait_until("the new number", || {
+        open.folder() == Some(VaultFolderProblem::NotRecognised { seen: seen + 1 })
+    });
+    assert!(is_empty(&open.root));
+}
+
+/// Open a note, have another folder with other text at the path, and accept that one.
+fn accepted_with_other_text(name: &str) -> (Open, String, String) {
+    let open = Open::quick(name);
+    let base = open.pane();
+    let seen = open.stranger(&[(NOTE, "six\n")]);
+    assert!(open.accept(seen, &[NOTE]).expect("accept"));
+    open.back();
+    std::thread::sleep(EVERY * 6);
+    assert!(open.changes().is_empty(), "{:?}", open.changes());
+    assert!(matches!(
+        open.save(&base, "my!"),
+        Err(IpcError::StaleHash { .. })
+    ));
+    let Err(IpcError::StaleHash { current_hash, .. }) =
+        open.state.request_external_diff(&buffer(&base))
+    else {
+        panic!("not a conflict");
+    };
+    assert_eq!(
+        std::fs::read_to_string(open.root.join(NOTE)).expect("note"),
+        "six\n"
+    );
+    (open, base, current_hash)
+}
+
+fn a_later_change_is_merged(open: &Open, base: &str) {
+    std::fs::write(open.root.join(NOTE), "ten\n").expect("outside change");
+    wait_until("the outside change", || {
+        open.changes()
+            .iter()
+            .any(|c| matches!(c, ExternalChange::Changed { base_hash, .. } if base_hash == base))
+    });
+}
+
+#[test]
+fn other_text_in_an_accepted_folder_is_asked_about_and_take_theirs_ends_it() {
+    let (open, _, theirs) = accepted_with_other_text("accept-theirs");
+    a_later_change_is_merged(&open, &theirs);
+}
+
+#[test]
+fn keep_mine_in_an_accepted_folder_ends_the_conflict() {
+    let (open, base, theirs) = accepted_with_other_text("accept-mine");
+    let patches = open
+        .state
+        .rebase_buffer(&RebaseBufferArgs {
+            path: NOTE.into(),
+            disk_hash: theirs.clone(),
+            buffer: "my!\n".into(),
+        })
+        .expect("keep mine");
+    let saved = open
+        .state
+        .save_patch(&SavePatchArgs {
+            path: NOTE.into(),
+            base_hash: theirs,
+            patches,
+        })
+        .expect("save")
+        .hash;
+    assert_ne!(saved, base);
+    a_later_change_is_merged(&open, &saved);
 }

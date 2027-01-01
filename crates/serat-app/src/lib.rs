@@ -729,6 +729,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             commands::rebase_buffer,
             commands::flush_ack,
             commands::retry_index,
+            commands::accept_vault_folder,
             commands::asset_info,
             commands::read_asset_range,
             commands::not_local_list,
@@ -2446,8 +2447,8 @@ mod tests {
             let _ = observer;
         }
 
-        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-            let _ = folder;
+        fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+            let _ = vault;
         }
 
         fn open(

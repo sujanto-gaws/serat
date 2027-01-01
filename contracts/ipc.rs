@@ -832,6 +832,33 @@ pub enum RebuildReason {
 // Errors
 // ============================================================================
 
+/// Arguments to `accept_vault_folder`.
+///
+/// `accept_vault_folder(args: AcceptVaultFolderArgs) -> Result<bool, IpcError>` (task
+/// #399; NFR-REL-01, FR-VLT-04; architecture.md 3.4, rule 6): *This is my vault*. It
+/// accepts the folder at the path the user opened, which the page does not name.
+///
+/// - `false`: nothing was done, because the state is no longer `not_recognised`, `seen`
+///   is not the current number, or the folder went or was swapped meanwhile. The status
+///   is sent again.
+/// - `true`: accepted. The folder then comes back like any other, on `index://status`.
+///   An open note whose file has other text there is a conflict, never merged.
+///
+/// Errors: `VaultNotFound` (another vault, or none); `NotFound` with the path of a note,
+/// registered or named here, that is not in that folder; `Io` with the cause
+/// `no_note_to_check`; any other `Io` is the disk's own.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AcceptVaultFolderArgs {
+    /// The open vault's id.
+    pub vault_id: String,
+    /// The number of the `not_recognised` the user was shown.
+    pub seen: u32,
+    /// The notes the page shows, without those it shows as deleted: Rust may never have
+    /// been told of one.
+    pub open_notes: Vec<String>,
+}
+
 /// `IndexStatus.vault_folder` (task #399; NFR-REL-01, FR-VLT-04, FR-VLT-01;
 /// architecture.md 3.4, rule 6): the folder of the open vault cannot be used. While it is
 /// set there is no index, nothing is saved, and the search is off.
@@ -852,7 +879,7 @@ pub enum VaultFolderProblem {
 }
 
 /// Why an [`IpcError::Io`] happened, where the page has words of its own for it (task
-/// #399). The second cut adds `no_note_to_check`, which only `accept_vault_folder` answers.
+/// #399). `no_note_to_check` is answered by `accept_vault_folder` alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -861,6 +888,9 @@ pub enum IoCause {
     VaultFolderMissing,
     /// There is one, and Serat cannot tell that it is this vault.
     VaultFolderNotRecognised,
+    /// *This is my vault* with no note to look for: nothing would show that the folder
+    /// is the right one.
+    NoNoteToCheck,
 }
 
 /// The only error type that crosses the boundary.

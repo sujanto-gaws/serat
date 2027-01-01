@@ -2,6 +2,6 @@
 
 /**
  * Why an [`IpcError::Io`] happened, where the page has words of its own for it (task
- * #399). The second cut adds `no_note_to_check`, which only `accept_vault_folder` answers.
+ * #399). `no_note_to_check` is answered by `accept_vault_folder` alone.
  */
-export type IoCause = "vault_folder_missing" | "vault_folder_not_recognised";
+export type IoCause = "vault_folder_missing" | "vault_folder_not_recognised" | "no_note_to_check";

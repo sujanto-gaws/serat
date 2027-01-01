@@ -16,14 +16,15 @@ use tauri::State;
 use tauri::ipc::Channel;
 
 use crate::ipc::{
-    AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
-    FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated,
-    IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs, NotLocalList, NotLocalListArgs,
-    NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings, OpenVaultArgs, PaintPoints, Patch,
-    QueryAnswer, QueryArgs, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName,
-    ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
-    SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, TreeMessage,
-    TypeRegistry, UiSettings, UnreadNotesList, UnreadNotesListArgs, VaultOpened, WriteFileArgs,
+    AcceptVaultFolderArgs, AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange,
+    FileContents, FileWritten, FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer,
+    HydrateArgs, Hydrated, IndexRead, IndexStatus, IpcError, LinkResolution, MarkTreeArgs,
+    NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs, NoteWarnings,
+    OpenVaultArgs, PaintPoints, Patch, QueryAnswer, QueryArgs, ReadAssetRangeArgs, ReadFileArgs,
+    RebaseBufferArgs, RefusedName, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SearchArgs,
+    SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs,
+    SwitcherResults, TreeMessage, TypeRegistry, UiSettings, UnreadNotesList, UnreadNotesListArgs,
+    VaultOpened, WriteFileArgs,
 };
 use crate::offload;
 use crate::startup;
@@ -392,6 +393,21 @@ pub async fn save_patch(
     args: SavePatchArgs,
 ) -> Result<FileWritten, IpcError> {
     state.save_patch_off_thread(args).await
+}
+
+/// `accept_vault_folder(args) -> Result<bool, IpcError>`
+///
+/// *This is my vault* (task #399).
+///
+/// # Errors
+///
+/// As [`AppState::accept_vault_folder`].
+#[tauri::command]
+pub async fn accept_vault_folder(
+    state: State<'_, Arc<AppState>>,
+    args: AcceptVaultFolderArgs,
+) -> Result<bool, IpcError> {
+    state.accept_vault_folder_off_thread(args).await
 }
 
 /// `retry_index(args) -> Result<(), IpcError>`

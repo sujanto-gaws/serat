@@ -264,8 +264,8 @@ fn before_the_index_is_ready_both_report_the_state() {
             std::thread::sleep(Duration::from_secs(5));
         }
 
-        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-            let _ = folder;
+        fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+            let _ = vault;
         }
     }
     let dir = vault(&[("a.md", "a\n")]);

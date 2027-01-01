@@ -41,7 +41,6 @@ enum Saw {
     Well,
     /// The folder is the vault's again.
     Back {
-        identity: Option<FileIdentity>,
         token_found: bool,
     },
     No(FolderProblem, Option<FileIdentity>),
@@ -57,7 +56,6 @@ fn look(vault: &Vault, lost: bool) -> Saw {
             Ok(answer) => match answer.problem {
                 Some(problem) => Saw::No(problem, answer.identity),
                 None => Saw::Back {
-                    identity: answer.identity,
                     // *Could not look* counts as not found.
                     token_found: answer.token == TokenLook::Found,
                 },
@@ -92,14 +90,16 @@ pub(crate) struct Parts {
 pub(crate) struct FolderWatch {
     /// Dropping it is what ends the watch.
     kick: Sender<()>,
-    identity: Arc<Mutex<Option<FileIdentity>>>,
+    shown: Arc<Mutex<Option<Shown>>>,
 }
+
+/// The folder behind the last `not_recognised`: its number, and the identity it had.
+type Shown = (u32, Option<FileIdentity>);
 
 impl FolderWatch {
     /// Start watching the folder of `parts.vault`.
     pub(crate) fn spawn(
         parts: Parts,
-        identity: Option<FileIdentity>,
         (every, answer_within): (Duration, Duration),
         hook: Option<ProbeHook>,
     ) -> std::io::Result<Self> {
@@ -110,10 +110,10 @@ impl FolderWatch {
         std::thread::Builder::new()
             .name("serat-folder-probe".to_owned())
             .spawn(move || probe(&vault, &asked, &tell, hook.as_ref()))?;
-        let identity = Arc::new(Mutex::new(identity));
+        let shown = Arc::new(Mutex::new(None));
         let watch = Watch {
             parts,
-            identity: Arc::clone(&identity),
+            shown: Arc::clone(&shown),
             lost: None,
             seen: 0,
             seen_identity: None,
@@ -121,7 +121,7 @@ impl FolderWatch {
         std::thread::Builder::new()
             .name("serat-folder-watch".to_owned())
             .spawn(move || watch.run(&kicked, &ask, &answers, every, answer_within))?;
-        Ok(Self { kick, identity })
+        Ok(Self { kick, shown })
     }
 
     /// Check now, not at the next turn: *Try again* was pressed.
@@ -129,9 +129,14 @@ impl FolderWatch {
         let _ = self.kick.send(());
     }
 
-    /// The identity that counts now: the opening's, or the one the folder came back with.
-    pub(crate) fn identity(&self) -> Option<FileIdentity> {
-        *self.identity.lock().unwrap_or_else(PoisonError::into_inner)
+    /// The identity of the folder that `not_recognised { seen }` was said of, while
+    /// that is still the last one said.
+    pub(crate) fn shown(&self, seen: u32) -> Option<Option<FileIdentity>> {
+        self.shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .filter(|(number, _)| *number == seen)
+            .map(|(_, identity)| identity)
     }
 }
 
@@ -158,7 +163,7 @@ fn probe(
 
 struct Watch {
     parts: Parts,
-    identity: Arc<Mutex<Option<FileIdentity>>>,
+    shown: Arc<Mutex<Option<Shown>>>,
     /// What is said of the folder, while it is lost.
     lost: Option<VaultFolderProblem>,
     /// [`VaultFolderProblem::NotRecognised`]'s number, and the folder it was counted for.
@@ -217,12 +222,12 @@ impl Watch {
                         self.seen += 1;
                         self.seen_identity = identity;
                     }
+                    // Before the status says the number.
+                    *self.shown.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some((self.seen, identity));
                     self.lose(VaultFolderProblem::NotRecognised { seen: self.seen });
                 }
-                Saw::Back {
-                    identity,
-                    token_found,
-                } if self.lost.is_some() => self.come_back(identity, token_found),
+                Saw::Back { token_found } if self.lost.is_some() => self.come_back(token_found),
                 // A plain check that was under way when the loss was said ends nothing.
                 Saw::Well | Saw::Back { .. } | Saw::Nothing => {}
             }
@@ -295,7 +300,7 @@ impl Watch {
     }
 
     /// Rule 4, once for each return.
-    fn come_back(&mut self, seen: Option<FileIdentity>, token_found: bool) {
+    fn come_back(&mut self, token_found: bool) {
         let (Some(publisher), Some(parts)) =
             (self.parts.publisher.upgrade(), (self.parts.restart)())
         else {
@@ -304,11 +309,6 @@ impl Watch {
         if publisher.is_retired() {
             return;
         }
-        let identity = {
-            let mut known = self.identity.lock().unwrap_or_else(PoisonError::into_inner);
-            *known = seen.or(*known);
-            *known
-        };
         // The marks of the loss come off only with the token (rules 4 and 5).
         if let Some(editor) = self.parts.editor.upgrade() {
             editor.folder_back(token_found);
@@ -321,7 +321,7 @@ impl Watch {
         // opening.
         let vault = self.parts.vault.upgrade();
         let earlier = vault.and_then(|v| self.parts.detached.live(v.identity()));
-        restart_index(&parts, SeratIndexOpen::default(), identity, earlier);
+        restart_index(&parts, SeratIndexOpen::default(), earlier);
         if let Some(tree) = self.parts.tree.upgrade() {
             tree.folder_back();
         }

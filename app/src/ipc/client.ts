@@ -51,6 +51,7 @@ import type { NoteAnchors } from "./generated/NoteAnchors";
 import type { NotePathArgs } from "./generated/NotePathArgs";
 import type { ResolveLinksArgs } from "./generated/ResolveLinksArgs";
 import type { RefusedName } from "./generated/RefusedName";
+import type { AcceptVaultFolderArgs } from "./generated/AcceptVaultFolderArgs";
 import type { RetryIndexArgs } from "./generated/RetryIndexArgs";
 import type { SearchArgs } from "./generated/SearchArgs";
 import type { SearchOutcome } from "./generated/SearchOutcome";
@@ -369,6 +370,15 @@ export function requestExternalDiff(args: NoteBufferArgs): Promise<ExternalChang
 /** `rebase_buffer`: *Keep mine* — patches from the disk text to the buffer, in disk coordinates. */
 export function rebaseBuffer(args: RebaseBufferArgs): Promise<Patch[]> {
   return invoke("rebase_buffer", { args });
+}
+
+/**
+ * `accept_vault_folder`: *This is my vault* (#399). `seen` is the number of the
+ * `not_recognised` the user was shown. `false`: nothing was done. Rejects with
+ * `vault_not_found`, `not_found` for an open note that is not there, or `io`.
+ */
+export function acceptVaultFolder(args: AcceptVaultFolderArgs): Promise<boolean> {
+  return invoke("accept_vault_folder", { args });
 }
 
 /**

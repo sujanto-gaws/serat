@@ -64,13 +64,13 @@
 use std::sync::Arc;
 
 use crate::ipc::{
-    AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange, FileContents, FileWritten,
-    FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated, IndexRead, IpcError,
-    LinkResolution, NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
-    NoteWarnings, OpenVaultArgs, Patch, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs,
-    ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SetKeybindingArgs, SetLivePreviewArgs,
-    SetUiThemeArgs, ThemeSetting, TypeRegistry, UiSettings, UnreadNotesList, UnreadNotesListArgs,
-    VaultOpened, WriteFileArgs,
+    AcceptVaultFolderArgs, AssetArgs, AssetInfo, Backlink, CreateFolderArgs, ExternalChange,
+    FileContents, FileWritten, FolderCreated, GitignoreAppended, GitignoreOffer, HydrateArgs,
+    Hydrated, IndexRead, IpcError, LinkResolution, NotLocalList, NotLocalListArgs, NoteAnchors,
+    NoteBufferArgs, NotePathArgs, NoteWarnings, OpenVaultArgs, Patch, ReadAssetRangeArgs,
+    ReadFileArgs, RebaseBufferArgs, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs,
+    SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs, ThemeSetting, TypeRegistry, UiSettings,
+    UnreadNotesList, UnreadNotesListArgs, VaultOpened, WriteFileArgs,
 };
 use crate::state::AppState;
 
@@ -116,6 +116,19 @@ impl AppState {
     ) -> Result<Option<VaultOpened>, IpcError> {
         let state = Arc::clone(self);
         blocking(move || state.choose_vault_with(pick)).await
+    }
+
+    /// [`AppState::accept_vault_folder`] on the blocking pool: it looks at the disk.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::accept_vault_folder`].
+    pub async fn accept_vault_folder_off_thread(
+        self: &Arc<Self>,
+        args: AcceptVaultFolderArgs,
+    ) -> Result<bool, IpcError> {
+        let state = Arc::clone(self);
+        blocking(move || state.accept_vault_folder(&args)).await
     }
 
     /// [`AppState::retry_index`] on the blocking pool: it waits for `opening`, which a

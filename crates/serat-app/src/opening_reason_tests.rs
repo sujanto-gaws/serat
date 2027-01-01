@@ -21,8 +21,8 @@ impl IndexOpen for Hold {
         let _ = observer;
     }
 
-    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-        let _ = folder;
+    fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+        let _ = vault;
     }
 
     fn open(&mut self, _r: &Path, _d: &Path, publish: &dyn Fn(IndexState)) {
@@ -43,8 +43,8 @@ impl IndexOpen for Gated {
         let _ = observer;
     }
 
-    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-        let _ = folder;
+    fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+        let _ = vault;
     }
 
     fn open(&mut self, _r: &Path, _d: &Path, publish: &dyn Fn(IndexState)) {

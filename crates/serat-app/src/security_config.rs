@@ -291,6 +291,7 @@ mod tests {
             "allow-rebase-buffer",
             "allow-flush-ack",
             "allow-retry-index",
+            "allow-accept-vault-folder",
             "allow-refused-names",
             "allow-request-external-diff",
             "allow-save-patch",

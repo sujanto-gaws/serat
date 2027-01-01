@@ -37,17 +37,17 @@ use crate::index::{
 };
 use crate::ipc::SettingsProblem;
 use crate::ipc::{
-    AppClosing, AssetArgs, AssetInfo, Backlink, ClosingCancelled, CreateFolderArgs, ExternalChange,
-    FileContents, FileWritten, FlushAckArgs, FolderCreated, GitignoreAppended, GitignoreOffer,
-    HydrateArgs, Hydrated, HydrationProgress, IndexChanged, IndexRead, IndexState, IndexStatus,
-    IpcError, KeybindingChange, KeybindingOverride, LinkResolution, MarkTreeArgs,
-    NOT_LOCAL_LIST_MAX, NotLocalList, NotLocalListArgs, NoteAnchors, NoteBufferArgs, NotePathArgs,
-    NoteWarnings, OpenVaultArgs, PaintPoints, Patch, REFUSED_NAMES_CAP, ReadAssetRangeArgs,
-    ReadFileArgs, RebaseBufferArgs, RefusedName, ResolveLinksArgs, RetryIndexArgs, SavePatchArgs,
-    SearchArgs, SearchOutcome, SetKeybindingArgs, SetLivePreviewArgs, SetUiThemeArgs,
-    SwitcherQueryArgs, SwitcherResults, ThemeSetting, TreeStatus, TypeRegistry,
-    UNREAD_NOTES_LIST_MAX, UiSettings, UnreadNotesList, UnreadNotesListArgs, VaultOpened,
-    WriteFileArgs,
+    AcceptVaultFolderArgs, AppClosing, AssetArgs, AssetInfo, Backlink, ClosingCancelled,
+    CreateFolderArgs, ExternalChange, FileContents, FileWritten, FlushAckArgs, FolderCreated,
+    GitignoreAppended, GitignoreOffer, HydrateArgs, Hydrated, HydrationProgress, IndexChanged,
+    IndexRead, IndexState, IndexStatus, IpcError, KeybindingChange, KeybindingOverride,
+    LinkResolution, MarkTreeArgs, NOT_LOCAL_LIST_MAX, NotLocalList, NotLocalListArgs, NoteAnchors,
+    NoteBufferArgs, NotePathArgs, NoteWarnings, OpenVaultArgs, PaintPoints, Patch,
+    REFUSED_NAMES_CAP, ReadAssetRangeArgs, ReadFileArgs, RebaseBufferArgs, RefusedName,
+    ResolveLinksArgs, RetryIndexArgs, SavePatchArgs, SearchArgs, SearchOutcome, SetKeybindingArgs,
+    SetLivePreviewArgs, SetUiThemeArgs, SwitcherQueryArgs, SwitcherResults, ThemeSetting,
+    TreeStatus, TypeRegistry, UNREAD_NOTES_LIST_MAX, UiSettings, UnreadNotesList,
+    UnreadNotesListArgs, VaultOpened, WriteFileArgs,
 };
 use crate::settings::{MAX_BINDING_TEXT, Settings};
 use crate::startup::{self, PaintEvidenceRejected, Startup, WatcherOutcome};
@@ -543,6 +543,9 @@ pub(crate) struct OpenHooks {
     /// Runs on the thread that drops a lost folder's index handle, before the drop.
     #[cfg(test)]
     pub(crate) folder_drop: Option<crate::folder_watch::ProbeHook>,
+    /// Runs between *This is my vault*'s look for the notes and its acceptance.
+    #[cfg(test)]
+    pub(crate) before_accept: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Runs on the prober before each check of the vault folder.
     #[cfg(test)]
     pub(crate) folder_probe: Option<crate::folder_watch::ProbeHook>,
@@ -1229,7 +1232,7 @@ impl AppState {
             refreshing.index_changed();
         });
         opener.install_commit_observer(notifier.commit_observer());
-        opener.expect_folder(vault.identity());
+        opener.expect_folder(Arc::clone(&vault));
 
         let epoch = crate::index::HandleEpoch::default();
         #[cfg(test)]
@@ -1775,14 +1778,14 @@ impl AppState {
                 detached,
                 before_drop,
             },
-            vault.identity(),
             timing,
             probe,
         )
     }
 
     /// How many background index checks have looked at the open vault's index.
-    #[cfg(test)]
+    // The folder tests rename an open vault away, which Windows refuses.
+    #[cfg(all(test, unix))]
     pub(crate) fn index_checks_run(&self) -> u64 {
         self.open_lock()
             .as_ref()
@@ -3165,6 +3168,67 @@ impl AppState {
         )
     }
 
+    /// `accept_vault_folder` (#399; architecture §3.4, rule 6). Looks at the disk, so not
+    /// for the webview's thread. It holds no lock meanwhile: a close does not wait for a
+    /// drive.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::ipc::AcceptVaultFolderArgs`] lists them.
+    pub fn accept_vault_folder(&self, args: &AcceptVaultFolderArgs) -> Result<bool, IpcError> {
+        let (vault, publisher, editor, shown) = {
+            let guard = self.open_lock();
+            let open = guard
+                .as_ref()
+                .filter(|open| open.publisher.vault_id() == args.vault_id)
+                .ok_or_else(Self::not_open)?;
+            let said = matches!(
+                open.publisher.vault_folder(),
+                Some(crate::ipc::VaultFolderProblem::NotRecognised { seen }) if seen == args.seen
+            );
+            (
+                Arc::clone(&open.vault),
+                Arc::clone(&open.publisher),
+                Arc::clone(&open.editor),
+                said.then(|| open.folder.shown(args.seen)).flatten(),
+            )
+        };
+        let Some(seen) = shown else {
+            publisher.re_emit();
+            return Ok(false);
+        };
+        let named = args
+            .open_notes
+            .iter()
+            .map(|path| Self::vault_path(path))
+            .collect::<Result<Vec<_>, _>>()?;
+        let notes = editor.notes_to_look_for(named);
+        if notes.is_empty() {
+            return Err(IpcError::Io {
+                path: vault.root().display().to_string(),
+                message: "no note is open that would show that this folder is the vault".to_owned(),
+                cause: Some(crate::ipc::IoCause::NoNoteToCheck),
+            });
+        }
+        for note in &notes {
+            look_for(&vault, note)?;
+        }
+        #[cfg(test)]
+        if let Some(hook) = &self.hooks.before_accept {
+            hook();
+        }
+        let accepted = match vault.accept_folder(seen) {
+            Ok(()) => true,
+            Err(serat_core::VaultError::VaultFolder { .. }) => false,
+            Err(err) => return Err(from_vault_error(err)),
+        };
+        // The return, or what is there now, without waiting for the next turn.
+        if let Some(open) = self.open_lock().as_ref() {
+            open.folder.check_now();
+        }
+        Ok(accepted)
+    }
+
     /// `retry_index`: try an unavailable index again inside the open vault (task #394;
     /// architecture §3.4, *Trying an unavailable index again*; FR-VLT-04, NFR-REL-01).
     /// The vault, its id and the editor are left alone. Returns once the new actor is
@@ -3186,7 +3250,7 @@ impl AppState {
     ) -> Result<(), IpcError> {
         let _opening = self.lock_opening();
         // Cloned out, so that the open-vault lock is not held while anything is published.
-        let (parts, folder) = {
+        let parts = {
             let guard = self.open_lock();
             let open = guard
                 .as_ref()
@@ -3197,10 +3261,7 @@ impl AppState {
                 open.folder.check_now();
                 return Err(folder_lost(&open.vault, problem));
             }
-            (
-                RestartParts::of(open, &self.detached, self.actor_deadline),
-                open.folder.identity(),
-            )
+            RestartParts::of(open, &self.detached, self.actor_deadline)
         };
         if !matches!(
             parts.publisher.status().state,
@@ -3208,7 +3269,7 @@ impl AppState {
         ) {
             return Ok(());
         }
-        restart_index(&parts, opener, folder, None);
+        restart_index(&parts, opener, None);
         Ok(())
     }
 
@@ -3534,11 +3595,10 @@ impl RestartParts {
 }
 
 /// Steps 2 to 7 of *Trying an unavailable index again* (architecture 3.4). `folder` is the
-/// identity the vault's folder has now; `earlier`, writers still on the old index.
+/// `earlier` is the writers still on the old index.
 pub(crate) fn restart_index<O: IndexOpen>(
     parts: &RestartParts,
     mut opener: O,
-    folder: Option<serat_vault::FileIdentity>,
     earlier: Option<crate::index::DetachedWait>,
 ) {
     let RestartParts {
@@ -3584,7 +3644,7 @@ pub(crate) fn restart_index<O: IndexOpen>(
         }
     });
     opener.install_commit_observer(indexer.notifier().commit_observer());
-    opener.expect_folder(folder);
+    opener.expect_folder(Arc::clone(vault));
     let root = vault.root().to_path_buf();
     let index_dir = index_dir_for(&root);
     let (slot, epoch) = (Arc::clone(slot), Arc::clone(&search.epoch));
@@ -3669,6 +3729,32 @@ fn refuse_new_while_lost(open: &OpenVault) -> Result<(), IpcError> {
             Err(folder_lost(&open.vault, problem))
         }
         Some(Problem::NotAnswering) | None => Ok(()),
+    }
+}
+
+/// `note` is a file in the folder at the vault's path, which nobody has vouched for yet:
+/// its name is looked up, and nothing is read.
+fn look_for(vault: &Vault, note: &VaultPath) -> Result<(), IpcError> {
+    let missing = || IpcError::NotFound {
+        path: note.to_string(),
+    };
+    let real = vault.resolve(note).map_err(from_vault_error)?;
+    match std::fs::symlink_metadata(real) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(missing()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Err(missing())
+        }
+        Err(err) => Err(IpcError::Io {
+            path: note.to_string(),
+            message: err.to_string(),
+            cause: None,
+        }),
     }
 }
 
@@ -4355,8 +4441,8 @@ mod tests {
                 let _ = observer;
             }
 
-            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-                let _ = folder;
+            fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+                let _ = vault;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
@@ -4665,8 +4751,8 @@ mod tests {
                 let _ = observer;
             }
 
-            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-                let _ = folder;
+            fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+                let _ = vault;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
@@ -5152,8 +5238,8 @@ mod tests {
                 let _ = observer;
             }
 
-            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-                let _ = folder;
+            fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+                let _ = vault;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
@@ -5220,8 +5306,8 @@ mod tests {
                 let _ = observer;
             }
 
-            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-                let _ = folder;
+            fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+                let _ = vault;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
@@ -5660,8 +5746,8 @@ mod tests {
                 let _ = observer;
             }
 
-            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-                let _ = folder;
+            fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+                let _ = vault;
             }
 
             fn open(&mut self, _: &Path, _: &Path, _: &dyn Fn(IndexState)) {
@@ -5989,8 +6075,8 @@ mod tests {
                 let _ = observer;
             }
 
-            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-                let _ = folder;
+            fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+                let _ = vault;
             }
 
             fn open(&mut self, _: &Path, _: &Path, publish: &dyn Fn(IndexState)) {
@@ -6849,8 +6935,8 @@ mod tests {
             self.0.install_commit_observer(observer);
         }
 
-        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-            self.0.expect_folder(folder);
+        fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+            self.0.expect_folder(vault);
         }
     }
 
@@ -7117,8 +7203,8 @@ mod tests {
                 self.0.install_commit_observer(observer);
             }
 
-            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-                self.0.expect_folder(folder);
+            fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+                self.0.expect_folder(vault);
             }
         }
         let dir = fixture("reopen-same-root");
@@ -7527,8 +7613,8 @@ mod tests {
                 let _ = observer;
             }
 
-            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-                let _ = folder;
+            fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+                let _ = vault;
             }
 
             fn open(&mut self, _: &Path, _: &Path, publish: &dyn Fn(IndexState)) {
@@ -8062,8 +8148,8 @@ mod tests {
             self.0.install_commit_observer(observer);
         }
 
-        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-            self.0.expect_folder(folder);
+        fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+            self.0.expect_folder(vault);
         }
     }
 
@@ -8538,8 +8624,8 @@ mod tests {
                 let _ = observer;
             }
 
-            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-                let _ = folder;
+            fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+                let _ = vault;
             }
 
             fn open(&mut self, _r: &Path, _d: &Path, publish: &dyn Fn(IndexState)) {
@@ -8595,8 +8681,8 @@ mod tests {
             let _ = observer;
         }
 
-        fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-            let _ = folder;
+        fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+            let _ = vault;
         }
 
         fn open(&mut self, _r: &Path, _d: &Path, publish: &dyn Fn(IndexState)) {

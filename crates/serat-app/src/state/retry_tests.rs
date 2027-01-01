@@ -437,8 +437,8 @@ impl IndexOpen for Counted {
         self.0.install_commit_observer(observer);
     }
 
-    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-        self.0.expect_folder(folder);
+    fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+        self.0.expect_folder(vault);
     }
 }
 
@@ -715,8 +715,8 @@ impl IndexOpen for Paused {
         self.0.install_commit_observer(observer);
     }
 
-    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-        self.0.expect_folder(folder);
+    fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+        self.0.expect_folder(vault);
     }
 }
 

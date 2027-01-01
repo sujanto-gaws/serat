@@ -61,6 +61,7 @@ fn main() {
             "rebase_buffer",
             "flush_ack",
             "retry_index",
+            "accept_vault_folder",
             "asset_info",
             "read_asset_range",
             "not_local_list",

@@ -74,6 +74,8 @@ struct Entry {
     bases: Vec<Base>,
     /// The hashes this pane's saves replaced, oldest first.
     replaced: Vec<ContentHash>,
+    /// The pane was told that the file is gone, and has had none since.
+    deleted: bool,
 }
 
 /// The base registry. One lock, held for a map operation and nothing else (no I/O, no
@@ -94,6 +96,7 @@ impl Buffers {
         let mut open = self.lock();
         let entry = open.entry(path.clone()).or_default();
         entry.opens += 1;
+        entry.deleted = false;
         Self::push_base(entry, base);
     }
 
@@ -143,6 +146,7 @@ impl Buffers {
     /// A save of an open note replaced the bytes with hash `old`.
     fn saved_over(&self, path: &VaultPath, old: ContentHash) {
         if let Some(entry) = self.lock().get_mut(path) {
+            entry.deleted = false;
             entry.replaced.retain(|hash| *hash != old);
             entry.replaced.push(old);
             if entry.replaced.len() > KEPT_REPLACED {
@@ -182,6 +186,16 @@ impl Buffers {
             .find(|b| b.hash == base.hash)
             .map_or(base.marked, |b| b.marked);
         marked || (lost_once && entry.replaced.contains(&new))
+    }
+
+    fn set_deleted(&self, path: &VaultPath, deleted: bool) {
+        if let Some(entry) = self.lock().get_mut(path) {
+            entry.deleted = deleted;
+        }
+    }
+
+    fn is_deleted(&self, path: &VaultPath) -> bool {
+        self.lock().get(path).is_some_and(|entry| entry.deleted)
     }
 
     fn paths(&self) -> Vec<VaultPath> {
@@ -280,6 +294,17 @@ impl Editor {
             self.buffers.mark_all(false);
         }
         self.lost.store(false, Ordering::SeqCst);
+    }
+
+    /// The notes a folder the user vouches for must hold (#399, rule 6): the registered
+    /// ones and those the page names, without any that is shown as deleted.
+    pub(crate) fn notes_to_look_for(&self, shown: Vec<VaultPath>) -> Vec<VaultPath> {
+        let mut notes = self.buffers.paths();
+        notes.extend(shown);
+        notes.retain(|path| !self.buffers.is_deleted(path));
+        notes.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        notes.dedup();
+        notes
     }
 
     /// Compare every open note with the disk: the watcher's events of the time away are
@@ -460,10 +485,12 @@ impl Editor {
         for _ in 0..DIFF_ATTEMPTS {
             match self.vault.diff_against_disk(path, base.hash, &base.text) {
                 Ok(None) => {
+                    self.buffers.set_deleted(path, false);
                     self.buffers.unmark(path, base.hash);
                     return Ok(None);
                 }
                 Ok(Some((new_hash, script))) => {
+                    self.buffers.set_deleted(path, false);
                     let Ok(loaded) = self.vault.read_hydrating(path) else {
                         continue;
                     };
@@ -504,6 +531,7 @@ impl Editor {
                     }));
                 }
                 Err(VaultError::NotFound { .. }) => {
+                    self.buffers.set_deleted(path, true);
                     return Ok(Some(ExternalChange::Deleted {
                         vault_id: self.vault_id.clone(),
                         path: path.to_string(),

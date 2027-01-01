@@ -713,38 +713,38 @@ pub trait IndexOpen: Send + 'static {
     /// writer writes `let _ = observer;`.
     fn install_commit_observer(&mut self, observer: serat_index::CommitObserver);
 
-    /// The identity the folder at the vault's path had when the vault was opened (task
-    /// #394): an opener that makes an index makes none in another folder. Called once,
-    /// before the actor thread starts. No default, for the reason given above.
-    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>);
+    /// The open vault (tasks #394 and #399): an opener that makes an index makes none in
+    /// a folder that is not the vault's, as [`Vault::check_folder_and_witness`] has it.
+    /// Called once, before the actor thread starts. No default, for the reason given
+    /// above.
+    ///
+    /// [`Vault::check_folder_and_witness`]: serat_vault::Vault::check_folder_and_witness
+    fn expect_folder(&mut self, vault: Arc<serat_vault::Vault>);
 }
 
-/// Whether the folder at `root` may be taken for the vault's (architecture §3.4, *A folder
-/// that went away and came back*). Without an identity to compare with, any folder is;
-/// two missing values are never compared.
+/// Whether an index may be made in the folder at `root` (architecture §3.4, rule 1).
+/// Without an open vault to ask, which only a test has, a folder is enough.
 ///
 /// # Errors
 ///
-/// The sentence for the user: there is no folder, its identity cannot be read now, or it
-/// is another one.
-pub(crate) fn check_folder(
-    root: &Path,
-    expected: Option<serat_vault::FileIdentity>,
-) -> Result<(), String> {
+/// The sentence for the user.
+pub(crate) fn check_folder(root: &Path, vault: Option<&serat_vault::Vault>) -> Result<(), String> {
     let unopened = |err: &dyn std::fmt::Display| {
         format!("the vault folder could not be opened to check its index: {err}")
     };
-    let meta = std::fs::metadata(root).map_err(|err| unopened(&err))?;
-    if !meta.is_dir() {
-        return Err(unopened(&"it is not a folder"));
-    }
-    match expected.map(|was| (was, serat_vault::FileIdentity::of_dir(root))) {
-        None => Ok(()),
-        Some((was, Some(is))) if was == is => Ok(()),
-        Some((_, Some(_))) => Err("the folder at this path is not the one that was opened; \
-                                   open the vault again"
-            .to_owned()),
-        Some((_, None)) => Err(unopened(&"its identity could not be read")),
+    let Some(vault) = vault else {
+        let meta = std::fs::metadata(root).map_err(|err| unopened(&err))?;
+        return if meta.is_dir() {
+            Ok(())
+        } else {
+            Err(unopened(&"it is not a folder"))
+        };
+    };
+    match vault.check_folder_and_witness("") {
+        Ok(()) => Ok(()),
+        Err(serat_core::VaultError::VaultFolder { problem, .. }) => Err(problem.to_string()),
+        Err(serat_core::VaultError::Io { message, .. }) => Err(unopened(&message)),
+        Err(err) => Err(unopened(&err)),
     }
 }
 
@@ -807,8 +807,8 @@ pub struct SeratIndexOpen {
     retry_every: Duration,
     /// How long to keep trying before reporting `Unavailable`.
     retry_bound: Duration,
-    /// The identity of the folder that was opened as the vault.
-    folder: Option<serat_vault::FileIdentity>,
+    /// The open vault, asked before an index is made in its folder.
+    vault: Option<Arc<serat_vault::Vault>>,
     #[cfg(test)]
     after_lock: Option<Hook>,
     #[cfg(test)]
@@ -844,7 +844,7 @@ impl Default for SeratIndexOpen {
             commit_observer: None,
             retry_every: HELD_RETRY_EVERY,
             retry_bound: HELD_RETRY_BOUND,
-            folder: None,
+            vault: None,
             #[cfg(test)]
             after_lock: None,
             #[cfg(test)]
@@ -943,13 +943,13 @@ impl IndexOpen for SeratIndexOpen {
             {
                 (hook.0)();
             }
-            check_folder(vault_root, self.folder).map_err(|message| {
+            check_folder(vault_root, self.vault.as_deref()).map_err(|message| {
                 refused.replace(Some(message.clone()));
                 serat_core::IndexError::Io { message }
             })
         };
         let result = loop {
-            if let Err(message) = check_folder(vault_root, self.folder) {
+            if let Err(message) = check_folder(vault_root, self.vault.as_deref()) {
                 clear_reason();
                 publish(unavailable(message));
                 return;
@@ -1067,8 +1067,8 @@ impl IndexOpen for SeratIndexOpen {
         self.commit_observer = Some(observer);
     }
 
-    fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-        self.folder = folder;
+    fn expect_folder(&mut self, vault: Arc<serat_vault::Vault>) {
+        self.vault = Some(vault);
     }
 }
 
@@ -1905,8 +1905,8 @@ mod tests {
                 let _ = observer;
             }
 
-            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-                let _ = folder;
+            fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+                let _ = vault;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
@@ -2068,8 +2068,8 @@ mod tests {
                 let _ = observer;
             }
 
-            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-                let _ = folder;
+            fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+                let _ = vault;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
@@ -2227,8 +2227,8 @@ mod tests {
                 let _ = observer;
             }
 
-            fn expect_folder(&mut self, folder: Option<serat_vault::FileIdentity>) {
-                let _ = folder;
+            fn expect_folder(&mut self, vault: std::sync::Arc<serat_vault::Vault>) {
+                let _ = vault;
             }
 
             fn open(&mut self, _root: &Path, _dir: &Path, publish: &dyn Fn(IndexState)) {
