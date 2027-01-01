@@ -150,6 +150,32 @@ impl Vault {
         self.update_serat_file("history.json", HISTORY_LABEL, update)
     }
 
+    /// The bytes of `.serat/history.json`, or `None` if there is none (task #468;
+    /// FR-NAV-01, NFR-PRF-01; architecture §3.4, *When the launch folder does not answer at
+    /// once*). The reading half of [`Vault::update_history`], for the load at an open: it
+    /// writes nothing and never makes `.serat/`.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::VaultFolder`] if the folder is not there or is not recognised as the
+    /// vault's, and otherwise as [`Vault::update_history`]: a symbolic link, a file that
+    /// is online only and is not downloaded, or one that cannot be read.
+    pub fn read_history(&self) -> Result<Option<Vec<u8>>, VaultError> {
+        // The folder check comes first. Task #399 (task/p2-399-vault-ask) changes that
+        // check: its new form goes in at this line, as in `update_serat_file`.
+        self.check_folder(HISTORY_LABEL)?;
+        let dir = self.root().join(SERAT_DIR);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(VaultError::Io {
+                path: HISTORY_LABEL.to_owned(),
+                message: ".serat is a symbolic link".to_owned(),
+            }),
+            Ok(_) => self.read_current(&dir.join("history.json"), HISTORY_LABEL),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(VaultError::io(HISTORY_LABEL, &err)),
+        }
+    }
+
     fn update_serat_file(
         &self,
         file: &str,
@@ -409,6 +435,37 @@ mod tests {
         })
         .unwrap();
         assert_eq!(fs::read_to_string(&ignore).unwrap(), "theirs\n/.serat/\n");
+    }
+
+    #[test]
+    fn reading_the_history_makes_nothing() {
+        let (dir, v) = vault();
+        assert_eq!(v.read_history().expect("no .serat"), None);
+        assert!(!dir.path().join(".serat").exists());
+        fs::create_dir(dir.path().join(".serat")).expect("fixture");
+        assert_eq!(v.read_history().expect("no record"), None);
+        fs::write(dir.path().join(".serat/history.json"), b"{}").expect("fixture");
+        assert_eq!(v.read_history().expect("read"), Some(b"{}".to_vec()));
+    }
+
+    #[test]
+    fn the_history_is_not_read_from_a_folder_that_has_gone() {
+        let (dir, v) = vault();
+        fs::remove_dir_all(dir.path()).expect("the folder goes");
+        assert!(matches!(
+            v.read_history(),
+            Err(VaultError::VaultFolder { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_history_is_not_read_through_a_linked_serat_folder() {
+        let (dir, v) = vault();
+        let outside = tempfile::tempdir().expect("fixture");
+        fs::write(outside.path().join("history.json"), b"{}").expect("fixture");
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(".serat")).expect("link");
+        assert!(v.read_history().is_err());
     }
 
     #[test]
