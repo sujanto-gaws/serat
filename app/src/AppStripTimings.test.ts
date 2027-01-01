@@ -14,6 +14,8 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 let wrapper: VueWrapper;
 let store: ReturnType<typeof useVaultStore>;
 beforeEach(async () => {
+  // With no vault the strip has no index state (#479).
+  window.__SERAT_BOOT__ = { vault: "/a", vault_id: "A", open: null, exit_after_ready: false } as never;
   const pinia = createPinia();
   setActivePinia(pinia);
   wrapper = mount(App, { global: { plugins: [pinia] }, attachTo: document.body });

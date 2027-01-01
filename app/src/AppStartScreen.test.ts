@@ -27,8 +27,10 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage: unknown = null;
   },
 }));
+let failingEvent: string | null = null;
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn((name: string, handler: Handler) => {
+    if (name === failingEvent) return Promise.reject(new Error("no subscription"));
     handlers.set(name, handler);
     return Promise.resolve(() => undefined);
   }),
@@ -47,6 +49,7 @@ const EMPTY = "The folder is still empty or cannot be found.";
 
 const mounted: VueWrapper[] = [];
 beforeEach(() => {
+  failingEvent = null;
   handlers.clear();
   calls.length = 0;
   lastImpl = () => Promise.resolve(null);
@@ -396,5 +399,97 @@ describe("the strip with no vault open", () => {
     expect(strip.text()).not.toMatch(/names? not shown|online only|Opening index|Search is/);
     expect(strip.text()).toContain("could not open the vault");
     expect(at(w, "index-live").text()).toBe("");
+  });
+});
+
+// The review of af89073 (#464).
+describe("after the review", () => {
+  const A = { vault_id: "A", root: LEFT, state: { kind: "opening" } };
+  const REFUSED = { kind: "vault_not_found", path: "/gone" };
+  const onTree = (w: VueWrapper) => w.get("#pane-tree").element.contains(document.activeElement);
+
+  it("shows the remembered folder when subscribing to index://status fails", async () => {
+    failingEvent = "index://status";
+    const w = await load();
+    expect(calls).toContain("index_status");
+    expect(at(w, "vault-left").exists()).toBe(true);
+  });
+
+  it("asks again when an event names the vault after index_status said none", async () => {
+    let answer: unknown = NO_VAULT;
+    statusImpl = () => Promise.resolve(answer);
+    const w = await load();
+    expect(at(w, "vault-left").exists()).toBe(true);
+    answer = A;
+    calls.length = 0;
+    handlers.get("index://status")!({ payload: { vault_id: "A", state: { kind: "opening" } } });
+    await flushPromises();
+    expect(at(w, "no-vault").exists()).toBe(false);
+    expect(calls).toContain("open_tree");
+    expect(w.get("header").text()).toContain(LEFT);
+  });
+
+  it.each(["try", "status"])("keeps the vault that came behind the dialog when the pick is refused (%s)", async (how) => {
+    let tried!: (v: unknown) => void;
+    let refuse!: (v: unknown) => void;
+    let status!: (v: unknown) => void;
+    lastImpl = () => new Promise((r) => (tried = r));
+    chooseImpl = () => new Promise((_, r) => (refuse = r));
+    if (how === "status") {
+      window.sessionStorage.setItem("serat.had-vault", "1");
+      statusImpl = () => new Promise((r) => (status = r));
+      vi.useFakeTimers();
+    }
+    const w = await load();
+    if (how === "try") await press(w, "vault-left-retry");
+    else await vi.advanceTimersByTimeAsync(1100);
+    await press(w, "no-vault-open");
+    if (how === "try") tried(OPENED);
+    else status(A);
+    await flushPromises();
+    refuse(REFUSED);
+    await flushPromises();
+    vi.useRealTimers();
+    expect(at(w, "no-vault").exists()).toBe(false);
+    expect(w.get("header").text()).toContain(LEFT);
+  });
+
+  it("leaves a Try again answer that arrives after a picked vault", async () => {
+    let tried!: (v: unknown) => void;
+    lastImpl = () => new Promise((r) => (tried = r));
+    chooseImpl = () => Promise.resolve({ ...OPENED, root: "/picked", vault_id: "B" });
+    const w = await load();
+    await press(w, "vault-left-retry");
+    await press(w, "no-vault-open");
+    tried(OPENED);
+    await flushPromises();
+    expect(w.get("header").text()).toContain("/picked");
+    expect(w.get("header").text()).not.toContain(LEFT);
+  });
+
+  it.each([
+    ["Try again", "vault-left-retry"],
+    ["Open vault…", "no-vault-open"],
+  ])("moves focus to the file tree when the vault opens from %s", async (_, button) => {
+    lastImpl = () => Promise.resolve(OPENED);
+    chooseImpl = () => Promise.resolve(OPENED);
+    const w = await load();
+    (at(w, button).element as HTMLElement).focus();
+    await press(w, button);
+    await vi.waitFor(() => expect(onTree(w)).toBe(true));
+  });
+
+  it("moves focus to the file tree from <body> too, and leaves it in the theme control", async () => {
+    for (const elsewhere of [false, true]) {
+      window.sessionStorage.clear();
+      chooseImpl = () => Promise.resolve(OPENED);
+      const w = await load();
+      const theme = at(w, "theme-switch").element as HTMLElement;
+      if (elsewhere) theme.focus();
+      else (document.activeElement as HTMLElement).blur();
+      await press(w, "no-vault-open");
+      await vi.waitFor(() => expect(elsewhere ? document.activeElement === theme : onTree(w)).toBe(true));
+      unload();
+    }
   });
 });

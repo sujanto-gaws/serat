@@ -1109,11 +1109,14 @@ const startState = computed<StartState | null>(() => {
   if (awaitingStatus.value) return statusSlow.value ? { kind: "checking" } : null;
   return vaultLeft && !hadVault.value ? { kind: "left", path: vaultLeft } : { kind: "plain" };
 });
-// A vault takes the place of `checking`: focus that was on the screen's button goes to the file tree.
+// A vault takes the screen's place: focus that was on it, or nowhere, goes to the file tree. Focus that is in a
+// panel or the palette stays.
 watch(startState, (now, before) => {
-  if (before?.kind !== "checking" || now !== null) return;
-  if (!document.querySelector('[data-testid="no-vault"]')?.contains(document.activeElement)) return;
-  void nextTick(focusAfterRefused);
+  if (!before || now !== null) return;
+  const at = document.activeElement;
+  // Asked before the screen leaves the document: a button that is removed leaves its focus on <body>.
+  const onScreen = document.querySelector('[data-testid="no-vault"]')?.contains(at);
+  if (onScreen || at === null || at === document.body) void nextTick(focusAfterRefused);
 });
 const checkingLast = ref(false);
 const lastVaultSaid = ref("");
@@ -1128,7 +1131,10 @@ async function tryLastVault(): Promise<void> {
   try {
     const opened = await openLastVault();
     if (opened) {
+      // Another vault adopted since the press is the newer one: this answer is then left alone.
+      if (store.vaultId !== before && store.vaultId !== opened.vault_id) return;
       adoptOpened(opened);
+      dialogBefore = opened.vault_id; // a pick that now fails leaves this vault
       treeRef.value?.reopen();
     } else if (noVault.value) {
       lastVaultSaid.value = STILL_EMPTY;
@@ -1237,15 +1243,18 @@ async function adoptReloaded(opened: VaultOpened): Promise<void> {
     notOpened.value = true;
     saveFailureSaid.value = NOT_SAVED_SAID;
   }
+  dialogBefore = opened.vault_id; // as for *Try again*: a pick that now fails leaves this vault
   treeRef.value?.reopen();
 }
 
 let openingVault = false;
+/** The vault the page had when the dialog was asked for, or has been given behind it since. */
+let dialogBefore: string | null = null;
 /** `vault.open` (US-01, FR-VLT-01): the native folder dialog runs in the backend; the webview sends no path. */
 async function openVaultDialog(): Promise<void> {
   if (openingVault) return;
   openingVault = true;
-  const before = store.vaultId;
+  dialogBefore = store.vaultId;
   switchSaid.value = "";
   // A switch that cannot succeed is refused before the dialog opens (#151, #390).
   const unsafe = (await editorRef.value?.unsafeToClose()) ?? null;
@@ -1266,7 +1275,7 @@ async function openVaultDialog(): Promise<void> {
       showSwitchRefusal(editorRef.value?.switchRefusal() ?? null);
       return;
     }
-    reportFailedOpen(e, before);
+    reportFailedOpen(e, dialogBefore);
   } finally {
     endSwitchWait();
     openingVault = false;
@@ -1534,15 +1543,16 @@ onMounted(async () => {
     })
     .catch(() => undefined);
 
+  // A subscription that fails must not keep the status from being asked, and the screen with it.
   unlistenIndexStatus = await onIndexStatus((status) => {
     // An id this page does not know, and no `vault://opened` to explain it: asked again.
     if (!openedSeen && status.vault_id && status.vault_id !== store.vaultId && store.vaultId !== null) void askStatus();
-    else if (!openedSeen && status.vault_id && (!store.vaultOpen || store.vaultRoot === null)) void askStatus();
+    else if (!openedSeen && status.vault_id && store.vaultRoot === null) void askStatus();
     store.adoptFromIndexStatus(status.vault_id);
     if (!store.statusBelongsHere(status.vault_id)) return; // another vault's, or "" between two vaults
     // The count of names the vault refused to list is one status fact (not a per-name error).
     store.applyIndexStatus(status, "event");
-  });
+  }).catch(() => null);
 
 
   void onHydrating((progress) => {
