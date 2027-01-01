@@ -426,6 +426,8 @@ const REFUSED = LIST.cases.filter((c) => c.mark !== null);
 const MARKS = { web: "[web image, never downloaded: ", other: "[image not shown, not a file of this vault: ", "not-loaded": "[image not loaded" };
 
 test.describe("pictures written with an address", () => {
+  // The live view draws the lines in view only: every case of the list is to be in it.
+  test.use({ viewport: { width: 1280, height: 2400 } });
   const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"/>';
   const note = (first: string) => [first, "", ...REFUSED.map((c, i) => `n${i} ![a${i}](${c.written}) end\n`), "![ok](ok.png)", "", "last", ""].join("\n");
 
