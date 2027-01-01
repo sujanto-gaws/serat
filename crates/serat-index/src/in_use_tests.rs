@@ -233,7 +233,7 @@ fn the_replaced_handles_writer_is_waited_for() {
     let (done, finished) = channel();
     let root = dir.path().to_path_buf();
     let rebuild = std::thread::spawn(move || {
-        let result = handle.rebuild_in_place(&|| {}, &Empty, &NoParser, &root, &|| false);
+        let result = handle.rebuild_in_place(&|| {}, &Empty, &NoParser, &root, &crate::UNASKED);
         let _ = done.send(());
         result.map(|_| ())
     });
@@ -302,7 +302,7 @@ fn a_rebuild_that_gives_up_hands_the_old_handle_back() {
     let handle = crate::IndexHandle::open(dir.path()).expect("open");
     let held = Lease::take(&db).expect("lease");
     let failed = handle
-        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &|| false)
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &crate::UNASKED)
         .expect_err("a reader was there");
     assert!(
         matches!(failed.error, IndexError::InUse { .. }),
@@ -317,11 +317,63 @@ fn a_rebuild_that_gives_up_hands_the_old_handle_back() {
     let next = crate::IndexHandle::open(dir.path()).expect("reopen");
     assert!(next.opened_after_unclean_shutdown(), "marked clean");
     let (next, _) = next
-        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &|| false)
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &crate::UNASKED)
         .expect("rebuild");
     next.close().expect("close");
     let last = crate::IndexHandle::open(dir.path()).expect("reopen");
     assert!(!last.opened_after_unclean_shutdown());
+}
+
+/// The folder is asked about once the readers are gone, and at a no the same writer
+/// serves on over the same file (#455).
+#[test]
+fn a_rebuild_over_another_folder_removes_nothing() {
+    let (dir, db) = built();
+    let handle = crate::IndexHandle::open(dir.path()).expect("open");
+    let writer = handle.writer_status();
+    #[cfg(unix)]
+    let before = identity(&db);
+    let held = Lease::take(&db).expect("lease");
+    let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let letting_go = Arc::clone(&gone);
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        letting_go.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(held);
+    });
+    let refuse = || {
+        assert!(
+            gone.load(std::sync::atomic::Ordering::SeqCst),
+            "asked early"
+        );
+        Err(IndexError::Vault {
+            message: "not this folder".to_owned(),
+        })
+    };
+    let asks = crate::OpenAsks {
+        confirm: &refuse,
+        closing: &|| false,
+    };
+    let failed = handle
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &asks)
+        .expect_err("refused");
+    reader.join().expect("join");
+    assert!(
+        matches!(failed.error, IndexError::Vault { .. }),
+        "{:?}",
+        failed.error
+    );
+    let kept = *failed.kept.expect("the old handle");
+    assert!(
+        Arc::ptr_eq(&kept.writer_status(), &writer),
+        "the writer was stopped"
+    );
+    serat_core::IndexWriter::flush(&kept.writer()).expect("the writer runs");
+    #[cfg(unix)]
+    assert_eq!(identity(&db), before);
+    // Readers are let in again.
+    drop(Lease::take(&db).expect("lease"));
+    kept.close().expect("close");
 }
 
 /// Says of every file it is asked for whether the index could be removed just then.
@@ -371,7 +423,7 @@ fn a_file_that_stays_held_leaves_the_old_index_in_service() {
 
     let started = Instant::now();
     let failed = handle
-        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &|| false)
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &crate::UNASKED)
         .expect_err("held");
     assert!(started.elapsed() >= Duration::from_secs(2), "not retried");
     assert!(
@@ -403,7 +455,7 @@ fn a_file_let_go_in_time_is_removed() {
         drop(held);
     });
     let (handle, _) = handle
-        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &|| false)
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &crate::UNASKED)
         .expect("rebuild");
     release.join().expect("join");
     handle.close().expect("close");
@@ -416,7 +468,7 @@ fn a_wal_that_stays_held_leaves_the_old_index_in_service() {
     let handle = crate::IndexHandle::open(dir.path()).expect("open");
     let held = crate::rebuild::hold_against_removal(&db.with_file_name("index.db-wal"));
     let failed = handle
-        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &|| false)
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &crate::UNASKED)
         .expect_err("held");
     assert!(db.exists());
     failed.kept.expect("the old index").close().expect("close");
@@ -467,7 +519,7 @@ fn a_file_opened_without_delete_sharing_leaves_the_old_index_in_service() {
         .open(&db)
         .expect("open");
     let failed = handle
-        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &|| false)
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &crate::UNASKED)
         .expect_err("held");
     assert!(
         matches!(failed.error, IndexError::InUse { .. }),
@@ -477,7 +529,7 @@ fn a_file_opened_without_delete_sharing_leaves_the_old_index_in_service() {
     let handle = failed.kept.expect("the old index");
     drop(held);
     let (handle, _) = handle
-        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &|| false)
+        .rebuild_in_place(&|| {}, &Empty, &NoParser, dir.path(), &crate::UNASKED)
         .expect("rebuild");
     handle.close().expect("close");
 }

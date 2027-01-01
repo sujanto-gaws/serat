@@ -81,6 +81,13 @@ pub fn sqlite_version() -> &'static str {
     rusqlite::version()
 }
 
+/// A rebuild that has nothing to ask.
+#[cfg(test)]
+pub(crate) const UNASKED: OpenAsks<'static> = OpenAsks {
+    confirm: &|| Ok(()),
+    closing: &|| false,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

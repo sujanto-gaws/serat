@@ -398,8 +398,13 @@ impl IndexHandle {
     /// The old handle is consumed and does not mark a clean close: the index it
     /// described is being discarded. The caller bumps its handle epoch for the new one.
     ///
-    /// `closing` is asked only while the rebuild waits for a held batch, every 50 ms:
-    /// `true` ends the wait with the batch's error (#423).
+    /// `asks.confirm` is asked once the readers are gone, before the writer is stopped:
+    /// the folder at the path may by now be an empty mount point, where a rebuild would
+    /// make an index of nothing (#455). At a no nothing is removed, and this handle
+    /// comes back in [`RebuildFailed::kept`].
+    ///
+    /// `asks.closing` is asked only while the rebuild waits for a held batch, every
+    /// 50 ms: `true` ends the wait with the batch's error (#423).
     ///
     /// # Errors
     ///
@@ -414,7 +419,7 @@ impl IndexHandle {
         source: &dyn NoteSource,
         parser: &dyn NoteParser,
         vault_root: &Path,
-        closing: &dyn Fn() -> bool,
+        asks: &crate::OpenAsks<'_>,
     ) -> Result<(Self, crate::RebuildReport), RebuildFailed> {
         release();
         let db = crate::index_path(&self.index_dir);
@@ -427,6 +432,14 @@ impl IndexHandle {
                 });
             }
         };
+        if let Err(error) = (asks.confirm)() {
+            // Before the handle goes back: its readers take leases again.
+            drop(removal);
+            return Err(RebuildFailed {
+                error,
+                kept: Some(Box::new(self)),
+            });
+        }
         let Self {
             actor,
             index_dir,
@@ -471,7 +484,7 @@ impl IndexHandle {
                 queue_depth: DEFAULT_QUEUE_DEPTH,
             },
             removal,
-            closing,
+            asks.closing,
         )?;
         Ok((
             Self::open_locked(&index_dir, DEFAULT_QUEUE_DEPTH, lock, commit_observer)?,
@@ -740,7 +753,7 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             let (rebuilt, _) = handle
-                .rebuild_in_place(&|| {}, &Nothing, &Nothing, dir.path(), &|| false)
+                .rebuild_in_place(&|| {}, &Nothing, &Nothing, dir.path(), &crate::UNASKED)
                 .map_err(|failed| (failed.error, failed.kept.is_some()))
                 .expect("rebuilt");
             assert!(!rebuilt.writer_status().holding());

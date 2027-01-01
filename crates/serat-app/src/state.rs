@@ -3540,13 +3540,29 @@ fn rebuild_open_index(
     let source = vault.bulk();
     #[cfg(test)]
     let source = Hooked(&source, parts.hooks.loading.clone());
+    // #455: an empty mount point where the vault was gets no index made in it.
+    let refused = std::cell::RefCell::new(None);
+    let confirm = || {
+        vault.check_folder("").map_err(|err| {
+            // The sentence of the check itself, as a refused save has it.
+            let message = match &err {
+                serat_core::VaultError::VaultFolder { problem, .. } => problem.to_string(),
+                _ => err.to_string(),
+            };
+            refused.replace(Some(message.clone()));
+            serat_core::IndexError::Vault { message }
+        })
+    };
     let rebuilt = handle.rebuild_in_place(
         &|| search.close(),
         &source,
         &parser,
         vault.root(),
-        // A held batch ends the wait when the vault closes (#423).
-        &|| publisher.is_retired(),
+        &serat_index::OpenAsks {
+            confirm: &confirm,
+            // A held batch ends the wait when the vault closes (#423).
+            closing: &|| publisher.is_retired(),
+        },
     );
     match rebuilt {
         Ok((handle, _report)) => {
@@ -3592,7 +3608,7 @@ fn rebuild_open_index(
             indexer.notifier().changed();
             Err(IpcError::Io {
                 path: index_dir.display().to_string(),
-                message: error.to_string(),
+                message: refused.take().unwrap_or_else(|| error.to_string()),
             })
         }
         Err(serat_index::RebuildFailed { error: err, .. }) => {
@@ -7026,6 +7042,41 @@ mod tests {
         drop(held);
         state.rebuild_index().expect("rebuild");
         state.close_vault();
+    }
+
+    /// #455: a rebuild, asked for or for damage, over an empty folder in the vault's
+    /// place is refused: nothing is made there, and the old index serves on.
+    #[cfg(unix)]
+    #[test]
+    fn a_rebuild_over_an_empty_folder_is_refused() {
+        for reason in [RebuildReason::UserRequested, RebuildReason::Corrupt] {
+            let (state, dir) = quiet_state("rebuild-empty-folder");
+            let away = dir.with_extension("away");
+            let mut parts = state.rebuild_parts().expect("open");
+            parts.hooks.taken = Some(Arc::new({
+                let (dir, away) = (dir.clone(), away.clone());
+                move || {
+                    std::fs::rename(&dir, &away).expect("move");
+                    std::fs::create_dir(&dir).expect("empty");
+                }
+            }));
+            let error = rebuild_open_index(&parts, reason, None).expect_err("refused");
+            assert!(
+                matches!(&error, IpcError::Io { message, .. }
+                    if message.starts_with("the vault folder is not recognised")),
+                "{error:?}"
+            );
+            let made = std::fs::read_dir(&dir).expect("the folder").count();
+            assert_eq!(made, 0, "written into the folder in its place");
+            drop(parts);
+            std::fs::remove_dir(&dir).expect("empty");
+            std::fs::rename(&away, &dir).expect("return");
+            save_serat(&state, "# Serat\n\nwombatterm\n");
+            wait_until("the save in the old index", || {
+                search_paths(&state, "wombatterm") == ["10-projects/serat.md"]
+            });
+            state.close_vault();
+        }
     }
 
     /// Overwrite the root page of `links`, which `quick_check` finds and an open does not.
