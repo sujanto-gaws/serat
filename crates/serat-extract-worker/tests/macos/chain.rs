@@ -250,29 +250,19 @@ pub fn spike() -> PathBuf {
 
 // ---- the profile the probes run under ----
 
-/// Rules to add to the draft, in turn, until the test program starts. `false` marks one
-/// that section 1 forbids: it is tried so that one run says what is needed, and it makes
-/// probe 0 red.
-const ADDITIONS: [(&str, bool); 7] = [
-    (
-        r#"(allow file-read* (literal "/dev/urandom") (literal "/dev/null"))"#,
-        true,
-    ),
-    (
-        r#"(allow sysctl-read (sysctl-name "kern.osrelease" "kern.ostype" "kern.osversion" "kern.osproductversion" "kern.bootargs" "kern.usrstack64" "kern.ngroups" "kern.argmax"))"#,
-        true,
-    ),
-    (r#"(allow file-read-metadata (literal "/"))"#, false),
-    (r#"(allow file-read* (literal "/"))"#, false),
-    ("(allow sysctl-read)", false),
-    ("(allow mach-lookup)", false),
-    ("(allow default)", false),
+/// The line of the draft for the top folder, and the forms section 1 has it tried in.
+/// The first with which the program starts is taken.
+const ROOT: &str = "(allow file-read-data (literal \"/\"))";
+const FORMS: [&str; 3] = [
+    ROOT,
+    "(allow file-read-data (literal \"/\"))\n(allow file-read-metadata (literal \"/\"))",
+    "(allow file-read* (literal \"/\"))",
 ];
 
 pub struct Profile {
     pub text: String,
-    pub added: Vec<(&'static str, bool)>,
-    pub starts: bool,
+    /// 1 to 3, or `None` if the program starts with none of them.
+    pub form: Option<usize>,
 }
 
 pub fn starts(profile: &str) -> Result<(), String> {
@@ -288,47 +278,30 @@ pub fn starts(profile: &str) -> Result<(), String> {
     }
 }
 
-fn with(added: &[(&str, bool)]) -> String {
-    added.iter().fold(DRAFT.to_owned(), |text, (rule, _)| {
-        format!("{text}{rule}\n")
-    })
+fn with(form: &str) -> String {
+    assert!(DRAFT.contains(ROOT), "the draft has the first form");
+    DRAFT.replace(ROOT, form)
 }
 
-/// The draft, or the draft with as few additions as start the program.
 pub fn profile() -> &'static Profile {
     static FOUND: OnceLock<Profile> = OnceLock::new();
     FOUND.get_or_init(|| {
-        let mut added: Vec<(&str, bool)> = Vec::new();
-        let mut rest = ADDITIONS.iter();
-        loop {
-            match starts(&with(&added)) {
-                Ok(()) => break,
-                Err(why) => println!(
-                    "RESULT: probe0 does not start with {} additions: {why}",
-                    added.len()
-                ),
-            }
-            let Some(next) = rest.next() else {
-                return Profile {
-                    text: with(&[]),
-                    added,
-                    starts: false,
-                };
-            };
-            added.push(*next);
-        }
-        // Leave out each one that it starts without.
-        for i in (0..added.len()).rev() {
-            let mut fewer = added.clone();
-            fewer.remove(i);
-            if starts(&with(&fewer)).is_ok() {
-                added = fewer;
+        for (number, form) in (1..).zip(FORMS) {
+            let text = with(form);
+            match starts(&text) {
+                Ok(()) => {
+                    return Profile {
+                        text,
+                        form: Some(number),
+                    };
+                }
+                Err(why) => println!("RESULT: probe0 does not start with form {number}: {why}"),
             }
         }
+        // The other probes then say that it does not start, each under its own name.
         Profile {
-            text: with(&added),
-            added,
-            starts: true,
+            text: DRAFT.to_owned(),
+            form: None,
         }
     })
 }

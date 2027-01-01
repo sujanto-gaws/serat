@@ -1,5 +1,6 @@
-; The first draft of ADR-0024 Amendment 10 section 1, which the probes of task #445 run
+; The second draft of ADR-0024 Amendment 10 section 1, which the probes of task #445 run
 ; under. A run may add only what section 1 allows; a line no run needs is removed.
+; The line for `/` is the first of three forms; probe 0 tries the others in turn.
 (version 1)
 (deny default (with no-log))
 (allow process-exec (literal (param "WORKER")))
@@ -9,5 +10,6 @@
   (subpath "/System/Library/dyld")
   (subpath "/System/Cryptexes/OS")
   (subpath "/System/Volumes/Preboot/Cryptexes/OS"))
+(allow file-read-data (literal "/"))
 (allow sysctl-read (sysctl-name-prefix "hw."))
 (allow signal (target self))

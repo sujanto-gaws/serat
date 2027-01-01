@@ -4,7 +4,7 @@
 //! Every line that carries evidence starts with `RESULT:`; a stop condition of the
 //! amendment's brief also prints `STOP:`.
 //!
-//! Probe 5 is the arms of probes 1, 3, 4 and 13. Probe 10 here is its lines only, judged
+//! Probe 14 is the top folder. Probe 5 is the arms of probes 1, 3, 4 and 13. Probe 10 here is its lines only, judged
 //! by start, a 1 MiB allocation and a deliberate abort: probe 11 does not exist yet.
 //!
 //! Probe 12 replaces what is on the clipboard and does not put it back.
@@ -47,38 +47,28 @@ fn p00_the_draft_profile_starts_a_rust_program() {
 
 fn probe0() {
     let found = profile();
-    for (rule, allowed) in &found.added {
-        println!("RESULT: probe0 needs {rule} (section 1 allows it: {allowed})");
-        if !allowed {
-            println!("STOP: a forbidden line of section 1 is needed");
+    match found.form {
+        Some(form) => println!("RESULT: probe0 starts with form {form} of the line for `/`"),
+        None => {
+            println!("STOP: probe0 no form of the line for `/` starts the program");
+            // What the system says it denied.
+            let loud = DRAFT.replace("(deny default (with no-log))", "(deny default)");
+            println!("RESULT: probe0 loud: {:?}", starts(&loud));
+            let mut log = Command::new("/usr/bin/log");
+            log.args(["show", "--last", "1m", "--style", "compact", "--predicate"])
+                .arg("sender == \"Sandbox\"");
+            let log = run(log, b"", LONG);
+            let lines: Vec<&str> = log.stdout.lines().filter(|l| l.contains("spike")).collect();
+            for line in &lines[lines.len().saturating_sub(30)..] {
+                println!("RESULT: probe0 log: {line}");
+            }
         }
     }
-    println!(
-        "RESULT: probe0 starts={} with {} additions",
-        found.starts,
-        found.added.len()
-    );
-    if !found.starts || !found.added.is_empty() {
-        // What the system says it denied.
-        let loud = DRAFT.replace("(deny default (with no-log))", "(deny default)");
-        println!("RESULT: probe0 loud: {:?}", starts(&loud));
-        let mut log = Command::new("/usr/bin/log");
-        log.args(["show", "--last", "1m", "--style", "compact", "--predicate"])
-            .arg("sender == \"Sandbox\"");
-        let log = run(log, b"", LONG);
-        let lines: Vec<&str> = log.stdout.lines().filter(|l| l.contains("spike")).collect();
-        for line in &lines[lines.len().saturating_sub(30)..] {
-            println!("RESULT: probe0 log: {line}");
-        }
-    }
-    if !found.starts || !found.added.is_empty() {
+    if found.form != Some(1) {
         // Each start that was refused may have left a report.
         sweep("serat-extract-spike", &[]);
     }
-    assert!(
-        found.starts && found.added.is_empty(),
-        "the draft is not enough"
-    );
+    assert!(found.form.is_some(), "the draft does not start a program");
 }
 
 #[test]
@@ -125,6 +115,19 @@ const fn minutes(n: u64) -> Duration {
     Duration::from_secs(n * 60)
 }
 
+#[test]
+#[ignore = "macos-machine-checks"]
+fn p14_the_top_folder() {
+    bounded("probe14", minutes(10), probe14);
+}
+
+fn probe14() {
+    let form = profile()
+        .form
+        .expect("probe 14: no profile starts the program");
+    refusals::top_folder(form);
+}
+
 // ---- 6: memory ----
 
 struct Measured {
@@ -153,6 +156,21 @@ fn measured(left: &mut Swept, confine: bool, op: &[&str]) -> Measured {
     let out = run(timed, b"", Duration::from_secs(300));
     let first = |line: &str| line.split_whitespace().next()?.parse().ok();
     left.timers.push(out.pid);
+    let answered = ["given ", "answer "]
+        .iter()
+        .any(|start| out.stdout.lines().any(|l| l.starts_with(start)));
+    if !answered {
+        let said = before_time(&out.stderr);
+        println!(
+            "RESULT: probe6 {op:?} confined={confine} ended without an answer: exit {:?} signal {:?}, it wrote {said:?}",
+            out.code, out.signal
+        );
+        // The ordinary form is meant to end so. Anything else comes back to the
+        // architect, unless it is Rust's message about a failed allocation.
+        if confine && op.get(1) != Some(&"ordinary") && !said.contains("memory allocation of") {
+            println!("STOP: probe6 ended otherwise than by a failed allocation");
+        }
+    }
     Measured {
         given: out
             .stdout

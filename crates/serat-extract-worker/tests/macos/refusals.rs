@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::net::{TcpListener, UdpSocket};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -42,6 +43,7 @@ const CHILD: Row = [
     Want::Errno(&[EAGAIN]),
     Want::Errno(&[EAGAIN]),
 ];
+const DUP2: Row = [Want::Record, Want::Errno(&[EMFILE]), Want::Errno(&[EMFILE])];
 const DUPLICATE: Row = [Want::Record, Want::Errno(&[EINVAL]), Want::Errno(&[EINVAL])];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -101,13 +103,18 @@ const ARMS: [(&str, Arm); 3] = [
 ];
 
 fn attempt_in(arm: Arm, op: &[&str]) -> Out {
+    attempt_with(arm, "", op)
+}
+
+/// The same, with `added` to the profile in the arms that have it.
+fn attempt_with(arm: Arm, added: &str, op: &[&str]) -> Out {
     let mut args = vec!["mac"];
     if arm.limits {
         args.push("limits=all");
     }
     args.extend_from_slice(op);
-    let profile = arm.profile.then(confined);
-    run(command(profile, &spike(), &args), b"", LONG)
+    let profile = arm.profile.then(|| format!("{}{added}\n", confined()));
+    run(command(profile.as_deref(), &spike(), &args), b"", LONG)
 }
 
 /// Each arm with the control before and after it. `attempt` says what answered, and what
@@ -202,24 +209,41 @@ pub fn network() {
         )
     });
 
-    // A lookup has no error number, so: one rule. Each of the two rules alone as well,
-    // to say how macOS looks a name up.
-    let lookup = |profile: Option<&str>| {
-        let args = ["mac", "resolve", "example.com:80"];
-        answer(&run(command(profile, &spike(), &args), b"", LONG), false)
+    // A lookup has no error number, and one rule did not let it through: so the proof
+    // turned round. What it says is printed, its error text included.
+    let lookup = |what: &str, profile: Option<&str>, limits: bool| {
+        let mut args = vec!["mac"];
+        if limits {
+            args.push("limits=all");
+        }
+        args.extend(["resolve", "example.com:80"]);
+        let out = run(command(profile, &spike(), &args), b"", LONG);
+        println!("RESULT: probe1 lookup {what}: {}", out.line());
+        answer(&out, false) == Answer::Ok
     };
-    let before = lookup(None);
-    let bare = lookup(Some(confined()));
-    let added = |rules: &str| lookup(Some(&format!("{}{rules}\n", confined())));
-    let network = added("(allow network*)");
-    let services = added("(allow mach-lookup)");
-    let both = added("(allow network*)(allow mach-lookup)");
-    let after = lookup(None);
-    println!(
-        "RESULT: probe1 lookup: control {before:?} and {after:?}; profile {bare:?}; with network* {network:?}; with mach-lookup {services:?}; with both {both:?}"
+    let denied = |rules: &str| format!("{ALLOW_ALL}{rules}\n");
+    let before = lookup("control before", None, false);
+    let everything = lookup("under (allow default)", Some(ALLOW_ALL), false);
+    let both = denied("(deny network*)(deny mach-lookup)");
+    let both = lookup("with both denied", Some(&both), false);
+    lookup(
+        "with network* denied",
+        Some(&denied("(deny network*)")),
+        false,
     );
-    if !(before == Answer::Ok && after == Answer::Ok && bare != Answer::Ok && both == Answer::Ok) {
-        failures.push("probe1 lookup: the one rule made no difference".to_owned());
+    lookup(
+        "with mach-lookup denied",
+        Some(&denied("(deny mach-lookup)")),
+        false,
+    );
+    lookup("with the limits alone", None, true);
+    let ours = lookup("under our profile", Some(confined()), false);
+    let after = lookup("control after", None, false);
+    if both {
+        println!("STOP: probe1 a name is found with the network and the services denied");
+    }
+    if !(before && everything && !both && !ours && after) {
+        failures.push("probe1 lookup: the proof turned round does not hold".to_owned());
     }
     settle(&failures);
 }
@@ -262,6 +286,39 @@ fn one_rule(
         if pass { "PASS" } else { "FAIL" }
     );
     (pass, without.0)
+}
+
+const ALLOW_ALL: &str = "(version 1)(allow default)\n";
+
+/// The one-rule proof turned round: the tool works where everything is allowed, fails
+/// with only `denial` more, and fails under our own profile, which allows none of it.
+/// Also says whether it worked under that.
+fn turned_round(
+    name: &str,
+    denial: &str,
+    mut works: impl FnMut(Option<&str>) -> (bool, String),
+) -> (bool, bool) {
+    let denied = format!("{ALLOW_ALL}{denial}\n");
+    let before = works(None);
+    let everything = works(Some(ALLOW_ALL));
+    let without = works(Some(&denied));
+    let ours = works(Some(confined()));
+    let after = works(None);
+    for (arm, (worked, said)) in [
+        ("control before", &before),
+        ("under (allow default)", &everything),
+        ("with the denial", &without),
+        ("under our profile", &ours),
+        ("control after", &after),
+    ] {
+        println!("RESULT: {name} turned round, {arm}: worked={worked} {said}");
+    }
+    let pass = before.0 && everything.0 && !without.0 && !ours.0 && after.0;
+    println!(
+        "RESULT: {name} turned round: {} (denial {denial})",
+        if pass { "PASS" } else { "FAIL" }
+    );
+    (pass, ours.0)
 }
 
 fn tool(profile: Option<&str>, program: &str, args: &[&str], stdin: &[u8]) -> Out {
@@ -416,30 +473,211 @@ pub fn files() {
 
 pub fn programs() {
     let mut failures = Vec::new();
-    judge(&mut failures, "probe4 start /usr/bin/true", CHILD, |arm| {
-        (
-            answer(&attempt_in(arm, &["spawn", "/usr/bin/true"]), false),
-            None,
-        )
-    });
-    judge(&mut failures, "probe4 exec /usr/bin/true", BY_PATH, |arm| {
-        (
-            answer(&attempt_in(arm, &["exec", "/usr/bin/true"]), true),
-            None,
-        )
-    });
+    // Without this the C library hides the kernel's error for a child (section 8).
+    let seen = "(allow file-read-metadata (literal \"/usr/bin/true\"))";
+    for (name, op, row, became) in [
+        ("probe4 start /usr/bin/true", "spawn", CHILD, false),
+        ("probe4 exec /usr/bin/true", "exec", BY_PATH, true),
+    ] {
+        judge(&mut failures, name, row, |arm| {
+            let out = attempt_with(arm, seen, &[op, "/usr/bin/true"]);
+            (answer(&out, became), None)
+        });
+        for (arm_name, arm) in ARMS {
+            if arm.profile {
+                let got = answer(&attempt_in(arm, &[op, "/usr/bin/true"]), became);
+                println!("RESULT: {name} [{arm_name}] without the added line: {got:?}");
+            }
+        }
+    }
+    // The worker's own file may be read and executed, so only the missing
+    // `process-fork` can refuse a child made from it.
+    let own = fs::canonicalize(spike()).expect("the test program");
+    judge(
+        &mut failures,
+        "probe4 start the worker's own file",
+        CHILD,
+        |arm| {
+            let out = attempt_in(arm, &["spawn", text(&own), "mac", "pid"]);
+            let got = answer(&out, false);
+            // The child says its process id, and only a child that ran does.
+            let ran = out.stdout.lines().any(|l| l.starts_with("pid "));
+            let wrong = ((got == Answer::Ok) != ran)
+                .then(|| format!("answered {got:?}, a second process ran={ran}"));
+            (got, wrong)
+        },
+    );
     judge(
         &mut failures,
         "probe5 duplicate (F_DUPFD)",
         DUPLICATE,
         |arm| (answer(&attempt_in(arm, &["dup"]), false), None),
     );
-    judge(
+    judge(&mut failures, "probe5 duplicate (dup(2))", DUP2, |arm| {
+        (answer(&attempt_in(arm, &["dup2"]), false), None)
+    });
+    settle(&failures);
+}
+
+// ---- 14: the top folder ----
+
+/// Places below `/` that must not be readable, besides every name the control finds.
+const BELOW: [&str; 4] = [
+    "/Users/Shared",
+    "/private/etc",
+    "/private/var",
+    "/System/Volumes/Data",
+];
+
+/// What the control must be able to list, or the probe proves too little.
+const LISTABLE: [&str; 5] = [
+    "/Users",
+    "/Applications",
+    "/Library",
+    "/Volumes",
+    "/private",
+];
+
+/// The profile alone and both barriers, with the control before and after both. `want`
+/// is the errno of each; `None` is recorded.
+fn top(
+    failures: &mut Vec<String>,
+    name: &str,
+    want: [Option<i32>; 2],
+    op: &[&str],
+) -> Option<String> {
+    let both = Arm {
+        profile: true,
+        limits: true,
+    };
+    let alone = Arm {
+        profile: true,
+        limits: false,
+    };
+    let before = attempt_in(CONTROL, op);
+    let refused = [attempt_in(alone, op), attempt_in(both, op)];
+    let after = attempt_in(CONTROL, op);
+    if answer(&before, false) != Answer::Ok || answer(&after, false) != Answer::Ok {
+        println!(
+            "RESULT: probe14 {name}: the control cannot, no verdict: {}",
+            before.line()
+        );
+        return None;
+    }
+    for ((arm, want), out) in ["profile", "both"].into_iter().zip(want).zip(&refused) {
+        let got = answer(out, false);
+        let verdict = match want {
+            None => "RECORDED",
+            Some(errno) if got == Answer::Errno(errno) => "PASS",
+            Some(_) => "FAIL",
+        };
+        println!(
+            "RESULT: probe14 {name} [{arm}]: got {got:?}, expected {want:?}, wrote {:?}: {verdict}",
+            out.stdout.trim()
+        );
+        if verdict == "FAIL" {
+            println!(
+                "STOP: probe14 {name} [{arm}]: something below `/` answers, or otherwise than ruled"
+            );
+            failures.push(format!("{name} [{arm}]: {got:?}"));
+        }
+    }
+    Some(before.stdout)
+}
+
+pub fn top_folder(form: usize) {
+    let mut failures = Vec::new();
+    println!("RESULT: probe14 with form {form} of the line for `/`");
+    let listed = top(
         &mut failures,
-        "probe5 duplicate (dup(2), recorded)",
-        [Want::Record, Want::Record, Want::Record],
-        |arm| (answer(&attempt_in(arm, &["dup2"]), false), None),
+        "list /",
+        [None, Some(EMFILE)],
+        &["list", "/"],
     );
+    let names: Vec<String> = listed
+        .and_then(|out| {
+            let line = out
+                .lines()
+                .find_map(|l| l.strip_prefix("names "))?
+                .to_owned();
+            Some(line.split('/').map(|n| format!("/{n}")).collect())
+        })
+        .expect("probe 14: the control cannot list `/`");
+    let metadata = (form == 1).then_some(EPERM);
+    top(
+        &mut failures,
+        "lstat /",
+        [metadata, metadata],
+        &["lstat", "/"],
+    );
+
+    let mut listable = Vec::new();
+    for place in names.iter().map(String::as_str).chain(BELOW) {
+        let folder = fs::metadata(place).is_ok_and(|m| m.is_dir());
+        top(
+            &mut failures,
+            &format!("lstat {place}"),
+            [Some(EPERM), Some(EPERM)],
+            &["lstat", place],
+        );
+        let op = if folder { "list" } else { "open" };
+        let read = top(
+            &mut failures,
+            &format!("{op} {place}"),
+            [Some(EPERM), Some(EMFILE)],
+            &[op, place],
+        );
+        if read.is_some() && folder {
+            listable.push(place.to_owned());
+        }
+    }
+    for place in LISTABLE {
+        if !listable.iter().any(|l| l == place) {
+            failures.push(format!("the control could not list {place}"));
+        }
+    }
+
+    let home = fs::canonicalize(std::env::var_os("HOME").expect("HOME")).expect("home");
+    let file = Fixture::new(&home);
+    file.reset();
+    let relative = text(&file.file).trim_start_matches('/');
+    // With both barriers the first step is refused, alone the second: `step` says which.
+    for (arm_name, limits, errno, step) in [
+        ("profile", false, EPERM, "step 2"),
+        ("both", true, EMFILE, "step 1"),
+    ] {
+        let op = ["openat", "/", relative];
+        let before = attempt_in(CONTROL, &op);
+        let arm = Arm {
+            profile: true,
+            limits,
+        };
+        let out = attempt_in(arm, &op);
+        let after = attempt_in(CONTROL, &op);
+        let control = answer(&before, false) == Answer::Ok && answer(&after, false) == Answer::Ok;
+        let got = answer(&out, false);
+        let stopped = out.stdout.lines().rfind(|l| l.starts_with("step "));
+        let pass = control && got == Answer::Errno(errno) && stopped == Some(step);
+        println!(
+            "RESULT: probe14 openat [{arm_name}]: control {control}, got {got:?} at {stopped:?}, expected errno {errno} at {step}: {}",
+            if pass { "PASS" } else { "FAIL" }
+        );
+        if !pass {
+            println!("STOP: probe14 openat [{arm_name}]");
+            failures.push(format!("openat [{arm_name}]"));
+        }
+    }
+    let at = fs::metadata(&file.file).expect("the file's numbers");
+    let vol = format!("/.vol/{}/{}", at.dev(), at.ino());
+    let checked = top(
+        &mut failures,
+        "open by /.vol",
+        [Some(EPERM), Some(EMFILE)],
+        &["open", &vol],
+    );
+    if checked.is_none() {
+        println!("RESULT: probe14 /.vol: the control cannot open {vol}");
+    }
     settle(&failures);
 }
 
@@ -447,32 +685,32 @@ pub fn programs() {
 
 pub fn system_services() {
     let base = format!("{TOOL_BASE}{ANY_SYSCTL}");
-    let services = "(allow mach-lookup)";
-    let lookup = one_rule("probe12 dscacheutil", &base, services, |profile| {
+    // Straight, and turned round: either shows the difference. Whether it reached its
+    // service from inside a profile is a stop either way.
+    let prove = |name: &str, works: &dyn Fn(Option<&str>) -> (bool, String)| {
+        let straight = one_rule(name, &base, "(allow mach-lookup)", works);
+        let turned = turned_round(name, "(deny mach-lookup)", works);
+        let reached = straight.1 || turned.1;
+        if reached {
+            println!("STOP: {name} reaches its service from inside a profile");
+        }
+        (straight.0 || turned.0, reached)
+    };
+    let lookup = prove("probe12 dscacheutil", &|profile| {
         let args = ["-q", "host", "-a", "name", "example.com"];
         let out = tool(profile, "/usr/bin/dscacheutil", &args, b"");
         (out.stdout.contains("address"), out.line())
     });
-    let dns = one_rule("probe12 scutil", &base, services, |profile| {
+    let dns = prove("probe12 scutil", &|profile| {
         let out = tool(profile, "/usr/sbin/scutil", &["--dns"], b"");
         (out.stdout.contains("resolver #"), out.line())
     });
     let mark = unique();
     tool(None, "/usr/bin/pbcopy", &[], mark.as_bytes());
-    let pasteboard = one_rule("probe12 pbpaste", &base, services, |profile| {
+    let pasteboard = prove("probe12 pbpaste", &|profile| {
         let out = tool(profile, "/usr/bin/pbpaste", &[], b"");
         (out.stdout.contains(&mark), out.line())
     });
-
-    for (tool, reached) in [
-        ("dscacheutil", lookup.1),
-        ("scutil", dns.1),
-        ("pbpaste", pasteboard.1),
-    ] {
-        if reached {
-            println!("STOP: probe12 {tool} reaches its service from inside the profile");
-        }
-    }
     let reached = lookup.1 || dns.1 || pasteboard.1;
     let (lookup, dns, pasteboard) = (lookup.0, dns.0, pasteboard.0);
 

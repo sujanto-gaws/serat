@@ -12,6 +12,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt, parent_id};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
+use rustix::fs::{Mode, OFlags};
 use rustix::process::{Pid, Resource, Rlimit, Signal, getrlimit, kill_process, setrlimit};
 
 /// The size of the marker that the crash probes hold.
@@ -60,17 +61,26 @@ pub fn run() -> ExitCode {
             answer(std::fs::File::open(arg(0)).and_then(|mut f| f.read(&mut [0; 1]).map(drop)))
         }
         "stat" => answer(std::fs::metadata(arg(0)).map(drop)),
+        // Without following a link.
+        "lstat" => answer(std::fs::symlink_metadata(arg(0)).map(drop)),
+        "list" => list(&arg(0)),
+        "openat" => open_at(&arg(0), &arg(1)),
         "mkdir" => answer(std::fs::create_dir(arg(0))),
         "rename" => answer(std::fs::rename(arg(0), arg(1))),
         "delete" => answer(std::fs::remove_file(arg(0))),
         // Its own stdin, stdout and stderr: anything else opens a file or a pipe first,
         // whose refusal would be taken for the child's.
-        "spawn" => answer(Command::new(arg(0)).status().and_then(|status| {
-            status
-                .success()
-                .then_some(())
-                .ok_or_else(|| io::Error::other(format!("ended with {status}")))
-        })),
+        "spawn" => answer(
+            Command::new(arg(0))
+                .args(args.iter().skip(1))
+                .status()
+                .and_then(|status| {
+                    status
+                        .success()
+                        .then_some(())
+                        .ok_or_else(|| io::Error::other(format!("ended with {status}")))
+                }),
+        ),
         "exec" => answer(Err(Command::new(arg(0)).exec())),
         "signal" => answer(terminate(number(0))),
         "signal-parent" => answer(terminate(u64::from(parent_id()))),
@@ -115,6 +125,40 @@ fn answer(tried: io::Result<()>) -> ExitCode {
             e.raw_os_error().unwrap_or(-1)
         )),
     }
+}
+
+/// The names in a folder, one line, and then the answer.
+fn list(folder: &str) -> ExitCode {
+    let names = std::fs::read_dir(folder).and_then(|entries| {
+        entries
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect::<io::Result<Vec<String>>>()
+    });
+    match names {
+        Ok(names) => {
+            let _ = say(&format!("names {}", names.join("/")));
+            answer(Ok(()))
+        }
+        Err(e) => answer(Err(e)),
+    }
+}
+
+/// Opens `folder`, and then `file` relative to it. Says at which of the two it stopped.
+fn open_at(folder: &str, file: &str) -> ExitCode {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY;
+    let opened = match rustix::fs::open(folder, flags, Mode::empty()) {
+        Ok(opened) => opened,
+        Err(e) => {
+            let _ = say("step 1");
+            return answer(Err(e.into()));
+        }
+    };
+    let _ = say("step 2");
+    answer(
+        rustix::fs::openat(&opened, file, OFlags::RDONLY, Mode::empty())
+            .map(drop)
+            .map_err(Into::into),
+    )
 }
 
 fn terminate(pid: u64) -> io::Result<()> {
