@@ -1,7 +1,12 @@
 //! The macOS probes' side inside the test program (task #445; ADR-0024 Amendment 10
-//! sections 1 and 7): `serat-extract-spike mac [limits=all|cpu] [memory=N] [cpu=S] OP ..`.
+//! sections 1 and 7):
+//! `serat-extract-spike mac [worker=yes|exec] [limits=all|cpu] [memory=N] [cpu=S] OP ..`.
 //! It sets the limits it is asked for, tries one thing and says what answered, with the
 //! error's number. `tests/macos_probes.rs` judges. Nothing here ships.
+//!
+//! `worker=yes` first does what section 1 has a worker do with what it was handed, and
+//! the `exec` that must fail; `worker=exec` does the `exec` alone. From that `exec` on,
+//! SIGPIPE ends the program, so nothing is written to stderr in either.
 
 use std::fmt::Write as _;
 use std::hint::black_box;
@@ -21,8 +26,10 @@ const MARKER: usize = 64;
 pub fn run() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(2).collect();
     let (mut limits, mut memory, mut cpu) = (String::new(), 512 << 20, 65);
+    let mut worker = String::new();
     while let Some((key, value)) = args.first().and_then(|a| a.split_once('=')) {
         match key {
+            "worker" => worker = value.to_owned(),
             "limits" => limits = value.to_owned(),
             "memory" => memory = value.parse().unwrap_or(memory),
             "cpu" => cpu = value.parse().unwrap_or(cpu),
@@ -30,8 +37,12 @@ pub fn run() -> ExitCode {
         }
         args.remove(0);
     }
-    if let Err(e) = apply(&limits, memory, cpu) {
-        eprintln!("limits could not be set: {e}");
+    if let Err(why) = as_worker(&worker) {
+        let _ = say(&format!("refused: {why}"));
+        return ExitCode::from(4);
+    }
+    if let Err(e) = apply(&limits, memory, cpu, !worker.is_empty()) {
+        let _ = say(&format!("refused: limits could not be set: {e}"));
         return ExitCode::from(3);
     }
     let op = if args.is_empty() {
@@ -102,6 +113,13 @@ pub fn run() -> ExitCode {
         }
         "stand-in" => stand_in(&args),
         "fds" => fds(),
+        // The names of its environment variables.
+        "env" => {
+            let names: Vec<String> = std::env::vars_os()
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect();
+            say(&format!("env {}", names.join(" ")))
+        }
         "block" => answer(block(number(0)).map(|b| drop(black_box(b)))),
         "fill" => fill(&arg(0), number(1), number(2)),
         "crash" => crash(&arg(0)),
@@ -176,8 +194,36 @@ fn both(value: u64) -> Rlimit {
     }
 }
 
-/// Section 1's limits, each read back.
-fn apply(which: &str, memory: u64, cpu: u64) -> io::Result<()> {
+/// What section 1 has a worker do before its limits, as far as the probes need it.
+fn as_worker(how: &str) -> Result<(), String> {
+    match how {
+        "" => return Ok(()),
+        "exec" => {}
+        "yes" => {
+            // 0, 1, 2 and the one that the listing itself uses.
+            let names = descriptors().map_err(|e| format!("/dev/fd cannot be read: {e}"))?;
+            let usual = ["0", "1", "2"].iter().all(|n| names.iter().any(|m| m == n));
+            if names.len() != 4 || !usual {
+                return Err(format!("descriptors {}", names.join(" ")));
+            }
+            match io::stderr().write_all(b"x") {
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {}
+                other => return Err(format!("stderr can be written: {other:?}")),
+            }
+        }
+        _ => return Err(format!("worker={how}")),
+    }
+    // Last, because Rust's `exec` leaves SIGPIPE at its default when it fails.
+    let error = Command::new("/usr/bin/true").exec();
+    match error.raw_os_error() {
+        // EPERM: the profile refused it.
+        Some(1) => Ok(()),
+        _ => Err(format!("exec: {error}")),
+    }
+}
+
+/// Section 1's limits, each read back. `quiet` keeps the figure off stderr.
+fn apply(which: &str, memory: u64, cpu: u64, quiet: bool) -> io::Result<()> {
     let mut wanted = match which {
         "all" => vec![
             (Resource::Nofile, 0),
@@ -191,7 +237,9 @@ fn apply(which: &str, memory: u64, cpu: u64) -> io::Result<()> {
     };
     if which == "all" {
         let (mapped, calls) = mapped();
-        eprintln!("address space mapped: {mapped} bytes, found in {calls} calls");
+        if !quiet {
+            eprintln!("address space mapped: {mapped} bytes, found in {calls} calls");
+        }
         wanted.push((Resource::As, mapped.saturating_add(memory)));
     }
     for (resource, value) in wanted {
@@ -244,16 +292,16 @@ fn stand_in(command: &[String]) -> ExitCode {
 
 /// The descriptors this process has, the listing's own among them.
 fn fds() -> ExitCode {
-    match std::fs::read_dir("/dev/fd") {
-        Ok(entries) => {
-            let names: Vec<String> = entries
-                .filter_map(Result::ok)
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect();
-            say(&format!("fds {}", names.join(" ")))
-        }
+    match descriptors() {
+        Ok(names) => say(&format!("fds {}", names.join(" "))),
         Err(e) => answer(Err(e)),
     }
+}
+
+fn descriptors() -> io::Result<Vec<String>> {
+    std::fs::read_dir("/dev/fd")?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect()
 }
 
 /// Every byte written, and not compressible.
@@ -334,6 +382,11 @@ fn crash(how: &str) -> ExitCode {
     let mut stack = [0u8; MARKER];
     stack.copy_from_slice(&heap);
     black_box((&heap, &stack));
+    if how != "loop" {
+        // Said before the values are loaded: whoever cannot read stderr then knows that
+        // the end came after this.
+        let _ = say("crashing");
+    }
     let mut words = [0u64; MARKER / 8];
     for (word, bytes) in words.iter_mut().zip(stack.chunks_exact(8)) {
         *word = u64::from_le_bytes(bytes.try_into().unwrap_or_default());

@@ -26,17 +26,21 @@ mod report;
 use std::fs;
 use std::io::Write;
 use std::net::TcpListener;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use chain::{DRAFT, LONG, Waiting, bounded, command, confined, profile, run, spike, starts};
+use chain::{
+    DRAFT, LONG, Stderr, Waiting, bounded, command, command_after, confined, plain_step, profile,
+    run, run_with, spike, starts, unclosed,
+};
 use left::{Swept, sweep};
 use lines::without_each;
-use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
 use serat_extract_worker::contract::Limits;
 
 #[test]
@@ -69,6 +73,11 @@ fn probe0() {
         sweep("serat-extract-spike", &[]);
     }
     assert!(found.form.is_some(), "the draft does not start a program");
+    if found.form != Some(1) {
+        println!("::warning::probe0 needed a wider line for `/` than worker.sb has");
+    }
+    // The other probes run under the form found; the job fails all the same.
+    assert_eq!(found.form, Some(1), "not the line that worker.sb has");
 }
 
 #[test]
@@ -336,9 +345,19 @@ fn probe8() {
 const EVERYTHING: &str = "(version 1)(allow default)";
 const STARTS: usize = 1000;
 
-fn descriptors() -> usize {
-    let command = command(Some(EVERYTHING), &spike(), &["mac", "fds"]);
-    let out = run(command, b"", LONG);
+/// A start as a worker has it under `(allow default)`, or the same without the closing
+/// step, that lists its descriptors.
+fn lists(close: bool) -> Command {
+    let args = ["mac", "fds"];
+    if close {
+        command(Some(EVERYTHING), &spike(), &args)
+    } else {
+        unclosed(EVERYTHING, &spike(), &args)
+    }
+}
+
+fn descriptors(close: bool) -> usize {
+    let out = run(lists(close), b"", LONG);
     out.stdout
         .strip_prefix("fds ")
         .expect("a list of descriptors")
@@ -354,24 +373,16 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// How many of `STARTS` starts had more descriptors than `usual`, while four threads
-/// make pipes, sockets and files. With `gap`, each pipe stays unmarked for 50 µs.
-fn leaks_under_load(usual: usize, gap: bool) -> usize {
+/// How many of `STARTS` starts had more than `usual` descriptors, while four threads
+/// make pipes, sockets and files.
+fn leaks_under_load(usual: usize, close: bool) -> usize {
     let stop = Arc::new(AtomicBool::new(false));
     let threads: Vec<_> = (0..4)
         .map(|_| {
             let stop = stop.clone();
             thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
-                    if gap {
-                        if let Ok((read, write)) = rustix::pipe::pipe() {
-                            thread::sleep(Duration::from_micros(50));
-                            let _ = fcntl_setfd(&read, FdFlags::CLOEXEC);
-                            let _ = fcntl_setfd(&write, FdFlags::CLOEXEC);
-                        }
-                    } else {
-                        drop(std::io::pipe());
-                    }
+                    drop(std::io::pipe());
                     drop(TcpListener::bind("127.0.0.1:0"));
                     drop(fs::File::open("/private/etc/hosts"));
                 }
@@ -380,12 +391,20 @@ fn leaks_under_load(usual: usize, gap: bool) -> usize {
         .collect();
     // Set even if a start fails, so that the threads do not disturb the later probes.
     let stopping = StopOnDrop(stop);
-    let leaked = (0..STARTS).filter(|_| descriptors() > usual).count();
+    let leaked = (0..STARTS).filter(|_| descriptors(close) != usual).count();
     drop(stopping);
     for thread in threads {
         drop(thread.join());
     }
     leaked
+}
+
+/// A descriptor that every program started from here is handed, at `at` or above.
+fn handed_on(at: i32) -> OwnedFd {
+    let hosts = fs::File::open("/private/etc/hosts").expect("hosts");
+    let handed = fcntl_dupfd_cloexec(&hosts, at).expect("a duplicate");
+    fcntl_setfd(&handed, FdFlags::empty()).expect("unmark");
+    handed
 }
 
 fn lsof(pid: u32) -> Vec<u32> {
@@ -396,6 +415,19 @@ fn lsof(pid: u32) -> Vec<u32> {
         .lines()
         .filter_map(|l| l.strip_prefix('f')?.parse().ok())
         .collect()
+}
+
+/// The middle of 20 runs. `ran` says whether a run did what it is timed for.
+fn median(ran: impl Fn() -> bool) -> (Duration, usize) {
+    let mut took: Vec<Duration> = Vec::new();
+    let mut good = 0;
+    for _ in 0..20 {
+        let start = Instant::now();
+        good += usize::from(ran());
+        took.push(start.elapsed());
+    }
+    took.sort();
+    (took[took.len() / 2], good)
 }
 
 #[test]
@@ -416,36 +448,104 @@ fn probe9() {
         out.pid,
         out.stdout.trim()
     );
+    // The names of the variables at the end of the chain, `sandbox-exec` included, and
+    // never their values.
+    let names = |command: Command| {
+        let out = run(command, b"", LONG);
+        let line = out.stdout.trim();
+        let names = line.strip_prefix("env").expect("a list of names");
+        names
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let env = names(command(Some(confined()), &spike(), &["mac", "env"]));
+    let plain = names(command_after(
+        &plain_step(),
+        confined(),
+        &spike(),
+        &["mac", "env"],
+    ));
+    println!(
+        "RESULT: probe9 variables at the end of the chain: {env:?}; with a plain exec: {plain:?}"
+    );
+    if !env.is_empty() {
+        println!("STOP: probe9 a variable reaches the worker");
+    }
 
-    let usual = descriptors();
+    // What the runner itself hands on, and then the closing step.
+    let (unclosed_quiet, quiet) = (descriptors(false), descriptors(true));
     println!(
-        "RESULT: probe9 descriptors of a start with no load, the listing's own among them: {usual} (4 expected)"
+        "RESULT: probe9 descriptors with no load, the listing's own among them: {quiet} (4 expected), {unclosed_quiet} without the closing step"
     );
-    let handed = fs::File::open("/private/etc/hosts").expect("hosts");
-    fcntl_setfd(&handed, FdFlags::empty()).expect("unmark");
-    let seen = descriptors() > usual;
+    let handed = handed_on(131);
+    let (without, with) = (descriptors(false), descriptors(true));
     drop(handed);
-    println!("RESULT: probe9 control 1, a descriptor handed on is seen: {seen}");
-    let gap = leaks_under_load(usual, true);
+    let control1 = without == unclosed_quiet + 1 && with == quiet;
     println!(
-        "RESULT: probe9 control 2, pipes unmarked for 50 us: {gap} of {STARTS} starts show one"
+        "RESULT: probe9 control 1, descriptor 131 handed on: {without} without the closing step, {with} with it: {control1}"
     );
-    let leaked = leaks_under_load(usual, false);
+    let gap = leaks_under_load(unclosed_quiet, false);
     println!(
-        "RESULT: probe9 as std makes them: {leaked} of {STARTS} starts show a foreign descriptor"
+        "RESULT: probe9 control 2, without the closing step: {gap} of {STARTS} starts show one more"
+    );
+    let leaked = leaks_under_load(4, true);
+    println!(
+        "RESULT: probe9 through the closing step: {leaked} of {STARTS} starts do not show exactly four"
     );
     if leaked > 0 {
         println!("STOP: probe9 a descriptor leaks");
     }
 
-    let worker = |profile: &str| {
-        Waiting::start(
-            command(Some(profile), &spike(), &["mac", "limits=all", "wait"]),
+    // With the profile of section 1.
+    let hello = ["mac", "worker=yes", "hello"];
+    let checked = |command: Command, stderr| {
+        let out = run_with(command, b"", LONG, stderr);
+        println!("RESULT: probe9 a worker's check says {:?}", out.line());
+        out.stdout.trim().to_owned()
+    };
+    let list = run(
+        command(Some(confined()), &spike(), &["mac", "fds"]),
+        b"",
+        LONG,
+    );
+    println!("RESULT: probe9 under the profile: {:?}", list.line());
+    let listed = list.stdout.split_whitespace().count() == 5;
+    if !listed {
+        println!("STOP: probe9 /dev/fd cannot be read under the profile, or shows another list");
+    }
+    let clean_start = checked(command(Some(confined()), &spike(), &hello), Stderr::Broken);
+    // Past the closing step: without it, so that the descriptor arrives.
+    let handed = handed_on(131);
+    let foreign = checked(unclosed(confined(), &spike(), &hello), Stderr::Broken);
+    drop(handed);
+    let readable = checked(command(Some(confined()), &spike(), &hello), Stderr::Read);
+    let refuses = clean_start == "answer ok"
+        && foreign.starts_with("refused: descriptors")
+        && readable.starts_with("refused: stderr");
+    println!("RESULT: probe9 the worker's own check accepts and refuses as it should: {refuses}");
+
+    // To the end of the checks, or of the listing where the closing step is left out.
+    let full = median(|| {
+        let command = command(Some(confined()), &spike(), &hello);
+        run_with(command, b"", LONG, Stderr::Broken).stdout.trim() == "answer ok"
+    });
+    let with = median(|| descriptors(true) > 0);
+    let without = median(|| descriptors(false) > 0);
+    println!(
+        "RESULT: probe9 median of 20 starts: to the end of the checks {full:?}; listing with the closing step {with:?}, without it {without:?}"
+    );
+
+    let waiting = ["mac", "worker=yes", "limits=all", "wait"];
+    let worker = || {
+        Waiting::start_with(
+            command(Some(confined()), &spike(), &waiting),
             b"",
+            Stderr::Broken,
         )
         .expect("a worker")
     };
-    let workers: Vec<Waiting> = (0..20).map(|_| worker(confined())).collect();
+    let workers: Vec<Waiting> = (0..20).map(|_| worker()).collect();
     let lists: Vec<Vec<u32>> = workers.iter().map(|w| lsof(w.0.id())).collect();
     drop(workers);
     let clean = lists.iter().all(|l| l == &[0, 1, 2]);
@@ -453,19 +553,33 @@ fn probe9() {
         "RESULT: probe9 lsof on 20 workers: only 0, 1, 2: {clean}; first {:?}",
         lists[0]
     );
-    let handed = fs::File::open("/private/etc/hosts").expect("hosts");
-    fcntl_setfd(&handed, FdFlags::empty()).expect("unmark");
-    let extra = lsof(worker(confined()).0.id());
+    let handed = handed_on(131);
+    // No closing step and no check of its own, so that it keeps what it is handed.
+    let extra = Waiting::start(
+        unclosed(confined(), &spike(), &["mac", "limits=all", "wait"]),
+        b"",
+    )
+    .expect("a worker");
+    let extra = lsof(extra.0.id());
     drop(handed);
     println!("RESULT: probe9 lsof on a worker handed one more: {extra:?}");
 
     assert!(same, "probe 9: the process id changed");
-    assert!(usual == 4 && seen, "probe 9: the listing or control 1");
+    assert!(
+        plain.iter().any(|n| n == "PWD"),
+        "probe 9: the control shows no PWD"
+    );
+    assert!(env.is_empty(), "probe 9: the environment is not empty");
+    assert!(quiet == 4 && control1, "probe 9: the listing or control 1");
     assert!(
         gap > 0,
         "probe 9: control 2 never met the gap, so the test could not have"
     );
     assert!(leaked == 0, "probe 9: a descriptor leaks");
+    assert!(
+        listed && refuses,
+        "probe 9: the worker's own listing and check"
+    );
     assert!(clean && extra.len() > 3, "probe 9: lsof");
 }
 
@@ -477,10 +591,12 @@ fn behaviour(program: &Path, profile: &str) -> (bool, String, Option<i32>) {
     let abort = ["mac", "limits=all", "crash", "alloc"];
     let block = run(command(Some(profile), program, &allocate), b"", LONG);
     let crash = run(command(Some(profile), program, &abort), &[b'a'; 64], LONG);
-    let hello = run(
-        command(Some(profile), program, &["mac", "hello"]),
+    // A worker's own check, which reads /dev/fd.
+    let hello = run_with(
+        command(Some(profile), program, &["mac", "worker=yes", "hello"]),
         b"",
         LONG,
+        Stderr::Broken,
     );
     (
         hello.stdout.trim() == "answer ok",

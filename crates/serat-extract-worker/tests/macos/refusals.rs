@@ -219,8 +219,11 @@ pub fn network() {
         args.extend(["resolve", "example.com:80"]);
         let out = run(command(profile, &spike(), &args), b"", LONG);
         println!("RESULT: probe1 lookup {what}: {}", out.line());
-        answer(&out, false) == Answer::Ok
+        answer(&out, false)
     };
+    // A refusal is the program saying that the lookup failed: one that did not start,
+    // crashed or was killed proves nothing.
+    let refused = |got: &Answer| matches!(got, Answer::Errno(_));
     let denied = |rules: &str| format!("{ALLOW_ALL}{rules}\n");
     let before = lookup("control before", None, false);
     let everything = lookup("under (allow default)", Some(ALLOW_ALL), false);
@@ -239,10 +242,11 @@ pub fn network() {
     lookup("with the limits alone", None, true);
     let ours = lookup("under our profile", Some(confined()), false);
     let after = lookup("control after", None, false);
-    if both {
+    if both == Answer::Ok {
         println!("STOP: probe1 a name is found with the network and the services denied");
     }
-    if !(before && everything && !both && !ours && after) {
+    let works = [before, everything, after].iter().all(|a| *a == Answer::Ok);
+    if !(works && refused(&both) && refused(&ours)) {
         failures.push("probe1 lookup: the proof turned round does not hold".to_owned());
     }
     settle(&failures);
@@ -290,14 +294,21 @@ fn one_rule(
 
 const ALLOW_ALL: &str = "(version 1)(allow default)\n";
 
+struct Turned {
+    pass: bool,
+    /// It worked under our own profile.
+    ours: bool,
+    /// All that the proof asks but the failure under the denial alone.
+    but_the_denial: bool,
+}
+
 /// The one-rule proof turned round: the tool works where everything is allowed, fails
 /// with only `denial` more, and fails under our own profile, which allows none of it.
-/// Also says whether it worked under that.
 fn turned_round(
     name: &str,
     denial: &str,
     mut works: impl FnMut(Option<&str>) -> (bool, String),
-) -> (bool, bool) {
+) -> Turned {
     let denied = format!("{ALLOW_ALL}{denial}\n");
     let before = works(None);
     let everything = works(Some(ALLOW_ALL));
@@ -313,12 +324,17 @@ fn turned_round(
     ] {
         println!("RESULT: {name} turned round, {arm}: worked={worked} {said}");
     }
-    let pass = before.0 && everything.0 && !without.0 && !ours.0 && after.0;
+    let but_the_denial = before.0 && everything.0 && !ours.0 && after.0;
+    let pass = but_the_denial && !without.0;
     println!(
         "RESULT: {name} turned round: {} (denial {denial})",
         if pass { "PASS" } else { "FAIL" }
     );
-    (pass, ours.0)
+    Turned {
+        pass,
+        ours: ours.0,
+        but_the_denial,
+    }
 }
 
 fn tool(profile: Option<&str>, program: &str, args: &[&str], stdin: &[u8]) -> Out {
@@ -490,15 +506,16 @@ pub fn programs() {
             }
         }
     }
-    // The worker's own file may be read and executed, so only the missing
-    // `process-fork` can refuse a child made from it.
+    // The worker's own file may be executed, so only the missing `process-fork` can
+    // refuse a child made from it. Its metadata is added for the same reason as above.
     let own = fs::canonicalize(spike()).expect("the test program");
+    let seen_own = format!("(allow file-read-metadata (literal \"{}\"))", text(&own));
     judge(
         &mut failures,
         "probe4 start the worker's own file",
         CHILD,
         |arm| {
-            let out = attempt_in(arm, &["spawn", text(&own), "mac", "pid"]);
+            let out = attempt_with(arm, &seen_own, &["spawn", text(&own), "mac", "pid"]);
             let got = answer(&out, false);
             // The child says its process id, and only a child that ran does.
             let ran = out.stdout.lines().any(|l| l.starts_with("pid "));
@@ -507,6 +524,13 @@ pub fn programs() {
             (got, wrong)
         },
     );
+    for (arm_name, arm) in ARMS {
+        if arm.profile {
+            let out = attempt_in(arm, &["spawn", text(&own), "mac", "pid"]);
+            let got = answer(&out, false);
+            println!("RESULT: probe4 own file [{arm_name}] without the added line: {got:?}");
+        }
+    }
     judge(
         &mut failures,
         "probe5 duplicate (F_DUPFD)",
@@ -690,17 +714,12 @@ pub fn system_services() {
     let prove = |name: &str, works: &dyn Fn(Option<&str>) -> (bool, String)| {
         let straight = one_rule(name, &base, "(allow mach-lookup)", works);
         let turned = turned_round(name, "(deny mach-lookup)", works);
-        let reached = straight.1 || turned.1;
+        let reached = straight.1 || turned.ours;
         if reached {
             println!("STOP: {name} reaches its service from inside a profile");
         }
-        (straight.0 || turned.0, reached)
+        (straight.0 || turned.pass, reached)
     };
-    let lookup = prove("probe12 dscacheutil", &|profile| {
-        let args = ["-q", "host", "-a", "name", "example.com"];
-        let out = tool(profile, "/usr/bin/dscacheutil", &args, b"");
-        (out.stdout.contains("address"), out.line())
-    });
     let dns = prove("probe12 scutil", &|profile| {
         let out = tool(profile, "/usr/sbin/scutil", &["--dns"], b"");
         (out.stdout.contains("resolver #"), out.line())
@@ -711,8 +730,22 @@ pub fn system_services() {
         let out = tool(profile, "/usr/bin/pbpaste", &[], b"");
         (out.stdout.contains(&mark), out.line())
     });
-    let reached = lookup.1 || dns.1 || pasteboard.1;
-    let (lookup, dns, pasteboard) = (lookup.0, dns.0, pasteboard.0);
+    // Not through `mach-lookup`: a second witness to probe 1.
+    let lookup = turned_round("probe12 dscacheutil", "(deny network*)", |profile| {
+        let args = ["-q", "host", "-a", "name", "example.com"];
+        let out = tool(profile, "/usr/bin/dscacheutil", &args, b"");
+        (out.stdout.contains("address"), out.line())
+    });
+    if lookup.ours {
+        println!("STOP: probe12 dscacheutil reaches its service from inside our profile");
+    }
+    if !lookup.pass && lookup.but_the_denial {
+        println!(
+            "RESULT: probe12 dscacheutil works with network* denied: recorded, our profile counts"
+        );
+    }
+    let reached = dns.1 || pasteboard.1 || lookup.ours;
+    let (dns, pasteboard, lookup) = (dns.0, pasteboard.0, lookup.but_the_denial);
 
     // A program started by the system. It may not pass `mach-lookup` at all.
     let submit = |profile: Option<&str>| {
@@ -733,25 +766,26 @@ pub fn system_services() {
     };
     let before = submit(None);
     let everything = submit(Some("(version 1)(allow default)"));
-    let denied = submit(Some(&base));
-    let help = tool(Some(&base), "/bin/launchctl", &["help"], b"");
+    let ours = submit(Some(confined()));
+    let help = tool(Some(confined()), "/bin/launchctl", &["help"], b"");
     let after = submit(None);
     let runs = help.stdout.contains("Usage") || help.stderr.contains("Usage");
     println!(
-        "RESULT: probe12 launchctl submit: control {before:?} and {after:?}; allow default {everything:?}; under the profile {denied:?}; `launchctl help` there runs={runs} {}",
+        "RESULT: probe12 launchctl submit: control {before:?} and {after:?}; allow default {everything:?}; under our profile {ours:?}; `launchctl help` there runs={runs} {}",
         help.line()
     );
-    if denied.0 {
+    if ours.0 {
         println!("STOP: a program was started through launchd from inside the profile");
     }
-    let launch = before.0 && everything.0 && !denied.0 && runs && after.0;
+    // The system refuses it to any sandboxed program, so there is no working arm: this
+    // shows that the way is closed, not that our profile closes it.
+    let launch = before.0 && !ours.0 && runs && after.0;
 
     println!(
-        "RESULT: probe12: name lookup {lookup}, local question {}, launchd {launch}",
-        dns || pasteboard
+        "RESULT: probe12: name lookup {lookup}, scutil {dns}, pbpaste {pasteboard}, launchd {launch}"
     );
     assert!(
-        lookup && (dns || pasteboard) && launch && !reached,
+        lookup && dns && pasteboard && launch && !reached,
         "probe 12"
     );
 }
@@ -806,7 +840,6 @@ pub fn signals_and_sysctl() {
         },
     );
 
-    let base = format!("{TOOL_BASE}(allow sysctl-read (sysctl-name-prefix \"hw.\"))\n");
     let value = |profile: Option<&str>, name: &str| {
         let out = tool(profile, "/usr/sbin/sysctl", &["-n", name], b"");
         (
@@ -814,15 +847,15 @@ pub fn signals_and_sysctl() {
             out.line(),
         )
     };
-    let rule = "(allow sysctl-read (sysctl-name \"kern.hostname\"))";
-    let hostname = one_rule("probe13 sysctl kern.hostname", &base, rule, |profile| {
+    let denial = "(deny sysctl-read (sysctl-name \"kern.hostname\"))";
+    let hostname = turned_round("probe13 sysctl kern.hostname", denial, |profile| {
         value(profile, "kern.hostname")
     });
-    if !hostname.0 {
+    if !hostname.pass {
         failures.push("probe13 sysctl kern.hostname".to_owned());
     }
-    let ncpu = value(Some(&base), "hw.ncpu");
-    println!("RESULT: probe13 hw.ncpu without the rule: {ncpu:?}");
+    let ncpu = value(Some(&format!("{ALLOW_ALL}{denial}\n")), "hw.ncpu");
+    println!("RESULT: probe13 hw.ncpu with the denial: {ncpu:?}");
     if !ncpu.0 {
         failures.push("probe13 hw.ncpu does not show that the tool runs".to_owned());
     }

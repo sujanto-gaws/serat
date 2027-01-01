@@ -4,7 +4,7 @@ use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::chain::{LONG, Waiting, command, confined, random, run};
+use super::chain::{LONG, Stderr, Waiting, command, confined, random, run_with};
 use super::left::{ProbeCopy, all, delete, file_name, pid_of};
 use super::report::{Hit, prove, search};
 
@@ -47,59 +47,86 @@ fn report_of(name: &str, pid: u32, wait: Duration) -> Option<String> {
     }
 }
 
+/// Who crashes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum As {
+    /// Unconfined, the control.
+    Control,
+    /// As a worker: confined, its limits set, the `exec` failed and stderr broken.
+    Worker,
+    /// The same with a stderr that can be read, which shows what the broken one does.
+    WorkerWithStderr,
+}
+
 /// One crash of a fresh copy with a fresh marker.
 struct Crash {
     marker: Vec<u8>,
     report: Option<String>,
-    /// The signal it ended by, if it ended as `how` says: a kill at the time limit, or
-    /// a death while loading, is not the crash that was asked for.
+    /// The signal it ended by, if it got as far as the crash: a kill at the time limit,
+    /// or a death while loading, is not the crash that was asked for.
     signal: Option<i32>,
 }
 
-fn crash(how: &str, confine: bool) -> Crash {
+fn crash(how: &str, arm: As) -> Crash {
     let (copy, marker) = (ProbeCopy::new("sp8"), marker());
     let mut args = vec!["mac"];
-    if confine {
-        args.push("limits=all");
+    match arm {
+        As::Control => {}
+        As::Worker => args.extend(["worker=yes", "limits=all"]),
+        As::WorkerWithStderr => args.extend(["worker=exec", "limits=all"]),
     }
     args.extend(["crash", how]);
-    let profile = confine.then(confined);
-    let out = run(command(profile, &copy.0, &args), &marker, LONG);
+    let profile = (arm != As::Control).then(confined);
+    let stderr = if arm == As::Worker {
+        Stderr::Broken
+    } else {
+        Stderr::Read
+    };
+    let out = run_with(command(profile, &copy.0, &args), &marker, LONG, stderr);
     let report = report_of(copy.name(), out.pid, Duration::from_secs(60));
     println!(
-        "RESULT: probe8 {how} confined={confine}: exit {:?} signal {:?} report={}",
+        "RESULT: probe8 {how} {arm:?}: exit {:?} signal {:?} report={}",
         out.code,
         out.signal,
         report.is_some()
     );
-    let signal = out.signal.filter(|&signal| match how {
-        "alloc" => signal == 6 && out.stderr.contains("memory allocation of"),
+    let said = match (arm, how) {
+        // Its stderr cannot be read.
+        (As::Worker, _) => true,
+        (_, "alloc") => out.stderr.contains("memory allocation of"),
         _ => out.stderr.contains("has overflowed its stack"),
-    });
-    if signal.is_none() {
+    };
+    let crashed = out.stdout.lines().any(|l| l == "crashing") && said;
+    if !crashed {
         println!("RESULT: probe8 it did not end as asked: {}", out.line());
     }
     Crash {
         marker,
         report,
-        signal,
+        signal: out.signal.filter(|_| crashed),
     }
 }
 
-/// Ends a program that computes with the marker, from outside.
-fn end_from_outside(confine: bool) -> (Vec<u8>, Option<String>) {
+/// Ends a program that computes with the marker, from outside. Also the signal it ended
+/// by.
+fn end_from_outside(confine: bool) -> (Vec<u8>, Option<String>, Option<i32>) {
     let (copy, marker) = (ProbeCopy::new("sp8"), marker());
     let mut args = vec!["mac"];
     if confine {
-        args.push("limits=all");
+        args.extend(["worker=yes", "limits=all"]);
     } else {
         // It loops; if the job loses it, it ends by itself.
         args.extend(["limits=cpu", "cpu=60"]);
     }
     args.extend(["crash", "loop"]);
     let profile = confine.then(confined);
-    let waiting = Waiting::start(command(profile, &copy.0, &args), &marker);
-    let report = match waiting {
+    let stderr = if confine {
+        Stderr::Broken
+    } else {
+        Stderr::Read
+    };
+    let waiting = Waiting::start_with(command(profile, &copy.0, &args), &marker, stderr);
+    let (report, signal) = match waiting {
         Ok(mut waiting) => {
             thread::sleep(Duration::from_millis(200));
             let pid = waiting.0.id();
@@ -107,15 +134,18 @@ fn end_from_outside(confine: bool) -> (Vec<u8>, Option<String>) {
             println!(
                 "RESULT: probe8 the looping program ended by signal {signal:?} (SIGSEGV is 11)"
             );
-            report_of(copy.name(), pid, Duration::from_secs(60))
+            (report_of(copy.name(), pid, Duration::from_secs(60)), signal)
         }
         Err(e) => {
             println!("RESULT: probe8 the program to be ended did not get ready: {e}");
-            None
+            (None, None)
         }
     };
-    (marker, report)
+    (marker, report, signal)
 }
+
+const SIGABRT: i32 = 6;
+const SIGPIPE: i32 = 13;
 
 fn show(hits: &[Hit]) -> String {
     hits.iter()
@@ -130,7 +160,7 @@ pub fn crash_reports() {
     // The search, for real: a register of a real report must show the marker.
     let mut shown = false;
     for attempt in 1..=10 {
-        let (marker, report) = end_from_outside(false);
+        let (marker, report, _) = end_from_outside(false);
         let Some(report) = report else {
             println!("RESULT: probe8 SIGSEGV unconfined, try {attempt}: no report");
             assert!(
@@ -157,15 +187,15 @@ pub fn crash_reports() {
     }
 
     for how in ["alloc", "overflow"] {
-        let control = crash(how, false);
+        let control = crash(how, As::Control);
         let Some(first) = control.report else {
             failures.push(format!("{how}: the control before left no report"));
             continue;
         };
-        let Some(signal) = control.signal else {
-            failures.push(format!("{how}: the control did not end as asked"));
+        if control.signal != Some(SIGABRT) {
+            failures.push(format!("{how}: the control ended by {:?}", control.signal));
             continue;
-        };
+        }
         // On paper, on the control's own report if the marker is not in it already.
         match prove(&first, &self::marker()) {
             Ok(()) => println!("RESULT: probe8 {how}: the planted values are found"),
@@ -178,11 +208,11 @@ pub fn crash_reports() {
 
         let mut reports = 0;
         for run in 1..=5 {
-            let confined = crash(how, true);
-            if confined.signal != Some(signal) {
-                // No report of a program that did not crash so says nothing.
+            let confined = crash(how, As::Worker);
+            if confined.signal != Some(SIGPIPE) {
+                println!("STOP: probe8 {how}: a worker's crash did not end by SIGPIPE");
                 failures.push(format!(
-                    "{how} {run}: the confined program ended by {:?}, the control by {signal}",
+                    "{how} {run}: the worker ended by {:?}",
                     confined.signal
                 ));
             }
@@ -198,7 +228,7 @@ pub fn crash_reports() {
             println!("RESULT: probe8 {how} {run}: a hit: {}", show(&hits));
             // Chance, or real: it must come back with a new marker.
             let again = (0..3).any(|_| {
-                let next = crash(how, true);
+                let next = crash(how, As::Worker);
                 next.report
                     .is_some_and(|r| !search(&r, &next.marker).is_empty())
             });
@@ -210,19 +240,35 @@ pub fn crash_reports() {
             }
         }
 
-        if crash(how, false).report.is_none() {
+        if crash(how, As::Control).report.is_none() {
             failures.push(format!(
                 "{how}: the control after left no report, so \"no report\" does not count"
             ));
         }
-        println!("RESULT: probe8 {how}: {reports} of 5 confined runs left a report");
+        println!("RESULT: probe8 {how}: {reports} of 5 workers left a report");
+
+        // With the reading end open it must abort and leave a report, or the broken pipe
+        // is not what made the difference.
+        let open = crash(how, As::WorkerWithStderr);
+        if open.signal != Some(SIGABRT) || open.report.is_none() {
+            failures.push(format!(
+                "{how}: with stderr open the worker ended by {:?}, report={}",
+                open.signal,
+                open.report.is_some()
+            ));
+        }
     }
 
-    // For the owner's decision on a memory fault. No verdict.
-    let mut holding = 0;
-    let mut reports = 0;
+    // For the owner's decision on a memory fault. No verdict. Only runs that ended by
+    // SIGSEGV count.
+    let (mut faults, mut reports, mut holding) = (0, 0, 0);
     for run in 1..=10 {
-        let (marker, report) = end_from_outside(true);
+        let (marker, report, signal) = end_from_outside(true);
+        if signal != Some(11) {
+            println!("RESULT: probe8 memory fault {run}: ended by {signal:?}, not counted");
+            continue;
+        }
+        faults += 1;
         let Some(report) = report else {
             println!("RESULT: probe8 memory fault {run}: no report");
             continue;
@@ -233,7 +279,7 @@ pub fn crash_reports() {
         println!("RESULT: probe8 memory fault {run}: {}", show(&hits));
     }
     println!(
-        "RESULT: probe8 memory fault: {reports} of 10 left a report, {holding} of them hold a piece"
+        "RESULT: probe8 memory fault: of {faults} runs ended by SIGSEGV, {reports} left a report, {holding} of them hold a piece"
     );
     assert!(failures.is_empty(), "{failures:#?}");
 }
