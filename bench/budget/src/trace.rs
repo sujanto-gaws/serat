@@ -154,6 +154,9 @@ pub struct StartupTrace {
     /// refuses it, so a build that stops reporting the tree fails the budget job rather
     /// than passing a number that no longer waits for it.
     pub tree_first_screen_ms: Option<f64>,
+    /// Task #219: the optional points that cut `S_shell` and `S_settle`. Reported only;
+    /// no check or term reads them (`split`, TC-246).
+    pub points: crate::split::Points,
 }
 
 impl StartupTrace {
@@ -247,6 +250,7 @@ impl StartupTrace {
             raf2_ms: number(line, "raf2_ms"),
             tree,
             tree_first_screen_ms,
+            points: crate::split::Points::parse(line),
         };
         trace.validate()?;
         Ok(trace)
