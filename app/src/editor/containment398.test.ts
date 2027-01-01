@@ -1,8 +1,8 @@
 // #398 (NFR-REL-01, FR-EDT-01; ADR-0016): a throw in the editor that is not the parser's never leaves one note on
 // screen with another's buffer, or text on screen that no save will carry.
 
-import { redoDepth, undo, undoDepth } from "@codemirror/commands";
-import { StateEffect, StateField } from "@codemirror/state";
+import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
+import { StateEffect, StateField, type Transaction } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -163,6 +163,63 @@ describe("#398 round 2", () => {
     expect(typed(saved)).toEqual([["a.md", [" QQ"]]]);
     undo(view);
     expect(view.state.doc.toString()).toBe("alpha\n");
+  });
+
+  /** A state field that throws on the transactions `when` names. */
+  const throwsOn = (when: (tr: Transaction) => boolean, calls = { count: 0 }) =>
+    StateEffect.appendConfig.of(
+      StateField.define({
+        create: () => 0,
+        update: (value, tr) => {
+          if (!when(tr)) return value;
+          calls.count += 1;
+          throw new Error("stub, #398");
+        },
+      }),
+    );
+
+  it("a plain state that throws too passes the error on, once", async () => {
+    const { view, api } = harness();
+    await api.loadNote("BOOM398\n", "a.md", "h");
+    const calls = { count: 0 };
+    view.dispatch({ effects: throwsOn((tr) => tr.docChanged, calls) });
+    expect(() => type(view, 0, "x")).toThrow("stub, #398");
+    expect(calls.count).toBe(1);
+    expect(view.state.doc.toString()).toBe("BOOM398\n");
+  });
+
+  it("a transaction made for an older text is refused, not applied to the new one", async () => {
+    const { view, api, told } = harness();
+    await api.loadNote("alpha\n", "a.md", "h");
+    const older = view.state.update({ changes: { from: 5, insert: "Z" } });
+    view.dispatch({ changes: { from: 0, to: 1, insert: "A" } }); // the same length
+    expect(() => view.dispatch(older)).toThrow(RangeError);
+    expect(view.state.doc.toString()).toBe("Alpha\n");
+    expect(told()?.shown).toBe(false);
+  });
+
+  it("does not say plain when the plain state could not be put in", async () => {
+    const { view, api, told } = harness();
+    await api.loadNote("alpha\n", "a.md", "h");
+    vi.spyOn(view, "setState").mockImplementationOnce(() => {
+      throw new Error("stub, during an update");
+    });
+    expect(() => view.dispatch({ effects: drawFails() })).toThrow("during an update");
+    view.dispatch({ selection: { anchor: 0 } });
+    expect(told()?.shown).toBe(false);
+  });
+
+  it.each(["undo", "redo"] as const)("an %s that throws is made from the history, and can be taken back", async (event) => {
+    const { view, api } = harness();
+    await api.loadNote("alpha\n", "a.md", "h");
+    type(view, 0, "one ");
+    if (event === "redo") undo(view);
+    view.dispatch({ effects: throwsOn((tr) => tr.isUserEvent(event)) });
+    (event === "undo" ? undo : redo)(view);
+    expect(view.state.doc.toString()).toBe(event === "undo" ? "alpha\n" : "one alpha\n");
+    expect([undoDepth(view.state), redoDepth(view.state)]).toEqual(event === "undo" ? [0, 1] : [1, 0]);
+    (event === "undo" ? redo : undo)(view);
+    expect(view.state.doc.toString()).toBe(event === "undo" ? "one alpha\n" : "alpha\n");
   });
 
   it("tries the full layout again after a pause, not on a key press and not twice on one text", async () => {
