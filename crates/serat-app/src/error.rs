@@ -32,6 +32,10 @@ pub fn from_vault_error(error: VaultError) -> IpcError {
         VaultError::MalformedHash { value } => IpcError::MalformedHash { value },
         VaultError::NotLocal { path, .. } => IpcError::NotLocal { path },
         VaultError::Io { path, message } => IpcError::Io { path, message },
+        VaultError::VaultFolder { path, problem } => IpcError::Io {
+            path,
+            message: problem.to_string(),
+        },
         // Only the vault thread's reads are stopped, and none of them answers a command.
         VaultError::Stopped { path } => IpcError::Io {
             path,

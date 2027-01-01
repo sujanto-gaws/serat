@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use serat_core::VaultError;
+use serat_core::{FolderProblem, VaultError};
 
 use crate::{FileIdentity, Vault, atomic};
 
@@ -28,10 +28,6 @@ const PREFIX: &str = "session-";
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// A token file this old is left by a session that did not close.
 const STALE_AFTER: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
-pub(crate) const NOT_THERE: &str = "the vault folder is not there";
-pub(crate) const NOT_RECOGNISED: &str = "the vault folder is not recognised; reconnect your drive, or \
-                              copy unsaved text to another app and start Serat again";
 
 /// What the checks of one vault have learnt, shared by its clones.
 #[derive(Debug, Default)]
@@ -142,18 +138,21 @@ impl Vault {
     ///
     /// # Errors
     ///
-    /// [`VaultError::Io`] if the folder is not there, is not recognised, or cannot be
-    /// looked at.
+    /// [`VaultError::VaultFolder`] if the folder is not there or is not recognised;
+    /// [`VaultError::Io`] if it cannot be looked at, which says neither.
     pub fn check_folder(&self, label: &str) -> Result<(), VaultError> {
-        let no = |message: String| VaultError::Io {
+        let no = |problem| VaultError::VaultFolder {
             path: label.to_owned(),
-            message,
+            problem,
         };
         match self.recognise_folder() {
             Ok(true) => Ok(()),
-            Ok(false) => Err(no(NOT_RECOGNISED.to_owned())),
-            Err(err) if not_there(&err) => Err(no(NOT_THERE.to_owned())),
-            Err(err) => Err(no(err.to_string())),
+            Ok(false) => Err(no(FolderProblem::NotRecognised)),
+            Err(err) if not_there(&err) => Err(no(FolderProblem::Missing)),
+            Err(err) => Err(VaultError::Io {
+                path: label.to_owned(),
+                message: err.to_string(),
+            }),
         }
     }
 
@@ -213,8 +212,8 @@ impl Vault {
         })
     }
 
-    /// "Not found" is said only of the vault's own folder: a folder that went during a
-    /// write must not read as a deleted note.
+    /// "Not found" is said only of the vault's own folder: a folder that has gone must
+    /// not read as a deleted note. Costs nothing unless `result` is a `NotFound`.
     pub(crate) fn only_found_missing_here<T>(
         &self,
         result: Result<T, VaultError>,

@@ -11,11 +11,14 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::folder::{
-    NOT_RECOGNISED, NOT_THERE, Step, TokenKeeper, create_below, is_token_name, not_there,
-    serat_dir_with,
-};
+use serat_core::{AssetLocator as _, FolderProblem, NoteSource as _};
+
+use crate::folder::{Step, TokenKeeper, create_below, is_token_name, not_there, serat_dir_with};
 use crate::{Edit, Expect, Position, Vault, VaultError, hash_bytes};
+
+const NOT_THERE: &str = "the vault folder is not there";
+const NOT_RECOGNISED: &str = "the vault folder is not recognised; reconnect your drive, or copy \
+                              unsaved text to another app and start Serat again";
 
 const NOTES: [&str; 2] = ["top.md", "notes/a.md"];
 
@@ -96,7 +99,15 @@ fn edit() -> Edit {
 
 fn said(result: Result<impl std::fmt::Debug, VaultError>) -> String {
     match result {
-        Err(VaultError::Io { message, .. }) => message,
+        // The folder's two answers have a variant of their own, and no other text.
+        Err(VaultError::VaultFolder { problem, .. }) => problem.to_string(),
+        Err(VaultError::Io { message, .. }) => {
+            assert!(
+                message != NOT_THERE && message != NOT_RECOGNISED,
+                "the folder's answer as a plain io error"
+            );
+            message
+        }
         other => panic!("not refused as the folder: {other:?}"),
     }
 }
@@ -155,6 +166,88 @@ fn a_note_that_is_really_gone_is_still_not_found() {
         .write_patch(&path("top.md"), hash_bytes(b"old\n"), &[edit()]);
     assert!(
         matches!(answer, Err(VaultError::NotFound { .. })),
+        "{answer:?}"
+    );
+}
+
+/// Everything that reads or stats a note, and what each said.
+fn reads(f: &Fixture, note: &str) -> Vec<(&'static str, Result<(), VaultError>)> {
+    let vault = &f.vault;
+    let at = path(note);
+    let absolute = f.root.join(note);
+    vec![
+        ("read", vault.read(&at).map(drop)),
+        ("read_hydrating", vault.read_hydrating(&at).map(drop)),
+        ("load", vault.load(&at).map(drop)),
+        ("bulk load", vault.bulk().load(&at).map(drop)),
+        ("stat", vault.stat(&at).map(drop)),
+        ("locality", vault.locality(&at).map(drop)),
+        ("locate", vault.locate(&at).map(drop)),
+        (
+            "hydrate_with",
+            vault.hydrate_with(&at, |_| std::ops::ControlFlow::Continue(())),
+        ),
+        ("open_cold", vault.open_cold(&absolute, note, 0).map(drop)),
+        (
+            "diff_against_disk",
+            vault
+                .diff_against_disk(&at, hash_bytes(b"old\n"), "old\n")
+                .map(drop),
+        ),
+    ]
+}
+
+#[test]
+fn no_read_and_no_stat_says_not_found_of_a_folder_that_is_not_the_vaults() {
+    let f = Fixture::new();
+    let problem = |expected| {
+        for note in NOTES {
+            for (what, answer) in reads(&f, note) {
+                assert!(
+                    matches!(&answer, Err(VaultError::VaultFolder { problem, path })
+                        if *problem == expected && path == note),
+                    "{what} {note}: {answer:?}"
+                );
+            }
+        }
+    };
+    let away = f.away();
+    problem(FolderProblem::Missing);
+    fs::create_dir(&f.root).expect("empty");
+    problem(FolderProblem::NotRecognised);
+    assert!(is_empty(&f.root));
+    f.back(&away);
+    for (what, answer) in reads(&f, "top.md") {
+        answer.unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+}
+
+#[test]
+fn a_read_of_a_note_that_is_really_gone_is_still_not_found() {
+    let f = Fixture::new();
+    fs::remove_file(f.root.join("top.md")).expect("delete");
+    for (what, answer) in reads(&f, "top.md") {
+        assert!(
+            matches!(answer, Err(VaultError::NotFound { .. })),
+            "{what}: {answer:?}"
+        );
+    }
+}
+
+/// An ignored path is answered to the index as gone, which removes its row.
+#[test]
+fn an_ignored_path_is_not_gone_while_the_folder_is() {
+    let f = Fixture::new();
+    fs::write(f.root.join(crate::ignore::IGNORE_FILE), "top.md\n").expect("ignore file");
+    let vault = Vault::open(&f.root).expect("open");
+    assert!(matches!(
+        vault.load(&path("top.md")),
+        Err(VaultError::NotFound { .. })
+    ));
+    f.away();
+    let answer = vault.load(&path("top.md"));
+    assert!(
+        matches!(answer, Err(VaultError::VaultFolder { .. })),
         "{answer:?}"
     );
 }
