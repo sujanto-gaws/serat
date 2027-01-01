@@ -1,12 +1,14 @@
 //! The workspace forbids `unsafe`, with one exception: the `SetErrorMode` call of the
 //! Windows worker (ADR-0024 Amendment 9 section 4; NFR-SEC-03). This reads the
-//! workspace, on every platform, and fails on a second one.
+//! repository's Rust files, on every platform, and fails on a second one that is written
+//! the usual ways. It is a text search: it cannot stop somebody who hides a block on
+//! purpose, which is for review to see.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Spelled in two halves, so that this file does not count itself.
-const LINT: &str = concat!("unsafe", "_code");
+const LINT: &str = concat!("uns", "afe_code");
 
 /// The one crate and file that may allow the lint.
 const WORKER: &str = "crates/serat-extract-worker";
@@ -121,26 +123,51 @@ fn only_the_worker_has_its_own_lints_and_they_differ_in_the_exception_alone() {
     }
 }
 
-fn sources(member: &Path, found: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(member).unwrap_or_else(|e| panic!("{}: {e}", member.display())) {
-        let path = entry.expect("an entry").path();
-        if path.is_dir() && path.file_name().is_some_and(|name| name != "target") {
-            below(&path, found);
+/// Every Rust file of the repository, in a member or not: `#[path]`, a target's `path` and
+/// `[patch]` can all bring in one from elsewhere.
+fn sources() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    below(&root(), &mut found);
+    found
+}
+
+fn below(dir: &Path, found: &mut Vec<PathBuf>) {
+    let builds = dir.join("Cargo.toml").exists();
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        let entry = entry.expect("an entry");
+        let (path, name) = (entry.path(), entry.file_name());
+        if path.is_dir() {
+            // Cargo's output beside a manifest, npm's packages, and the worktrees at the root.
+            let skipped = (builds && name == "target")
+                || name == "node_modules"
+                || (dir == root() && name.to_string_lossy().starts_with('.'));
+            if !skipped {
+                below(&path, found);
+            }
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             found.push(path);
         }
     }
 }
 
-fn below(dir: &Path, found: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
-        let path = entry.expect("an entry").path();
-        if path.is_dir() {
-            below(&path, found);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            found.push(path);
-        }
-    }
+/// How often the keyword stands in the lines that are not only a comment, whatever
+/// follows it: a comment or a macro's comma may stand before the brace. `r#` before it
+/// makes a name of it, and a quote or a hyphen beside it is a content policy's.
+fn keywords(path: &Path) -> usize {
+    let word = concat!("uns", "afe");
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    read(path)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .map(|line| {
+            line.match_indices(word)
+                .filter(|(at, _)| {
+                    !line[..*at].ends_with(|c| part(c) || c == '#' || c == '\'')
+                        && !line[at + word.len()..].starts_with(part)
+                })
+                .count()
+        })
+        .sum()
 }
 
 /// The code of a file: its lines without those that are only a comment, joined, and
@@ -157,22 +184,18 @@ fn code(path: &Path) -> String {
 #[test]
 fn the_lint_is_lifted_in_one_place() {
     let mut lifted = Vec::new();
-    for member in members() {
-        let mut files = Vec::new();
-        sources(&root().join(&member), &mut files);
-        for file in files {
-            let code = code(&file);
-            for (at, _) in code.match_indices(LINT) {
-                // The attribute's word, before the bracket that holds the lint.
-                let before = &code[..at];
-                let level = before.rfind('(').map(|open| &before[..open]);
-                if level.is_none_or(|level| !level.ends_with("forbid")) {
-                    lifted.push(
-                        file.strip_prefix(root())
-                            .expect("under the root")
-                            .to_owned(),
-                    );
-                }
+    for file in sources() {
+        let code = code(&file);
+        for (at, _) in code.match_indices(LINT) {
+            // The attribute's word, before the bracket that holds the lint.
+            let before = &code[..at];
+            let level = before.rfind('(').map(|open| &before[..open]);
+            if level.is_none_or(|level| !level.ends_with("forbid")) {
+                lifted.push(
+                    file.strip_prefix(root())
+                        .expect("under the root")
+                        .to_owned(),
+                );
             }
         }
     }
@@ -206,47 +229,34 @@ fn the_exception_is_one_block_with_the_one_call() {
         "the attribute is not on the function with the one call"
     );
 
-    // Every member and not the worker alone: a macro exported by another crate brings its
+    // Every file and not the worker's alone: a macro exported by another crate brings its
     // block into the worker, and the compiler's lint passes it, `forbid` too.
     let mut blocks = Vec::new();
-    for member in members() {
-        let mut files = Vec::new();
-        sources(&root().join(&member), &mut files);
-        for file in files {
-            let code = code(&file);
-            let name = file
-                .strip_prefix(root())
-                .expect("under the root")
-                .to_owned();
-            for other in ["{", "fn", "impl", "extern", "trait", "("] {
-                let found = code.matches(&format!("{word}{other}")).count();
-                blocks.extend(std::iter::repeat_n(name.clone(), found));
-            }
-        }
+    for file in sources() {
+        let name = file.strip_prefix(root()).expect("under the root");
+        blocks.extend(std::iter::repeat_n(name.to_owned(), keywords(&file)));
+        // The code of a file that has another ending is not read here.
+        let include = concat!("incl", "ude!");
+        assert!(!code(&file).contains(include), "{}", name.display());
     }
     // The second is a line of text that a test searches for.
     blocks.retain(|file| file != Path::new("crates/serat-app/tests/no_network.rs"));
     assert_eq!(blocks, [PathBuf::from(EXCEPTION)]);
 
-    // The worker takes in no code that is not read above.
+    // Nor is that of one with another ending that a `path` attribute names.
     let mut files = Vec::new();
-    sources(&root().join(WORKER).join("src"), &mut files);
+    below(&root().join(WORKER).join("src"), &mut files);
     let all: String = files.iter().map(|file| code(file)).collect();
-    let mut taken: Vec<&str> = all
-        .split("#[path=\"")
-        .skip(1)
-        .filter_map(|rest| rest.split('"').next())
-        .collect();
-    taken.sort_unstable();
-    assert_eq!(
-        taken,
-        [
-            "../../../contracts/extractor.rs",
-            "../../serat-extract/src/versions.rs",
-            "spike/protocol.rs"
-        ]
-    );
-    assert!(!all.contains("include!("), "code from a file not read here");
+    let taken = |start: &str| all.matches(start).count();
+    for file in [
+        "../../../contracts/extractor.rs",
+        "../../serat-extract/src/versions.rs",
+        "spike/protocol.rs",
+    ] {
+        assert_eq!(taken(&format!("#[path=\"{file}\"]")), 1, "{file}");
+    }
+    let paths = taken("path=\"") + taken("path=r\"") + taken("path=r#");
+    assert_eq!(paths, 3, "another file taken in with `path`");
 }
 
 /// `deny` in the library can be lifted again by whoever writes it; `forbid` cannot.
