@@ -374,11 +374,12 @@ jobs:
   # Task #410 (NFR-USE-01, FR-VLT-12, FR-BIN-05; index-state-copy.md, "The strip when crowded"): the status
   # strip's layout in Chromium, on the committed bundle (frontend-bundle holds it to app/ source). jsdom lays
   # nothing out, so no vitest test can see this. It always runs: a check that skips itself when a push changed
-  # nothing of its own shows green over a main that an earlier push broke. About 40 s on a hosted runner.
+  # nothing of its own shows green over a main that an earlier push broke. The cases took 3 to 5 minutes on a
+  # hosted runner (2026-12-31; on main 85a85b4 all 108 passed in 5.0 min and a 5-minute limit failed the step).
   strip-layout:
     name: status strip layout in Chromium
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -396,7 +397,7 @@ jobs:
           npm ci
           npx playwright install chromium --with-deps
       - name: The acceptance cases
-        timeout-minutes: 5
+        timeout-minutes: 12
         working-directory: bench/editor-latency
         run: npx playwright test --project=strip
 
