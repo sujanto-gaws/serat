@@ -22,7 +22,7 @@
 // Needs the bridge binary: `cargo build --example editor_ipc_bridge -p serat-app` (path in SERAT_IPC_BRIDGE, or
 // $CARGO_TARGET_DIR/debug/examples/editor_ipc_bridge). Without it the real arm fails loudly with that command.
 // REPORT ONLY, like the scenarios.
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./webview2";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

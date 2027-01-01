@@ -102,6 +102,9 @@ const POLICY: &[(&str, &[&str])] = &[
         "refused-values",
         &["serat-core", "serat-vault", "serat-parse"],
     ),
+    // The NFR-PRF-02 harness's window (task #480): a bare WebView2, with nothing
+    // of the product in it.
+    ("webview2-host", &[]),
 ];
 
 /// What the SQ conformance runner may link.

@@ -3,7 +3,7 @@
 // against the `new Function` round trip of `namespaceSource()`, which is the
 // code the page runs. A function that is not self-contained, or that the
 // round trip changes, fails the second run.
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./webview2";
 import * as direct from "./measure";
 import {
   loadNamespace,

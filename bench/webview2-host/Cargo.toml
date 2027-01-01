@@ -1,0 +1,21 @@
+# A bare WebView2 window for bench/editor-latency (task #480, NFR-PRF-02, NFR-PRF-08).
+# Nothing of Serat is in it, and nothing under crates/ depends on it. It opens no port of
+# its own: the harness asks WebView2 for one through WebView2's environment variable.
+[package]
+name = "webview2-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "A plain WebView2 window for the NFR-PRF-02 harness"
+
+# The versions Serat's own webview comes from (Cargo.lock), so that the window is set up
+# with wry's default browser arguments, as Serat's is.
+[target.'cfg(windows)'.dependencies]
+tao = "0.35"
+wry = { version = "0.55.1", default-features = false, features = ["os-webview"] }
+
+[lints]
+workspace = true

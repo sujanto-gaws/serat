@@ -23,7 +23,8 @@
 // "to paint" is measured in the page: from the key's `timeStamp` (or the release of the answer) to the task that
 // follows the next animation frame. It includes the wait for that frame (0 to R).
 import os from "node:os";
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "./webview2";
+import { type Page } from "@playwright/test";
 import { installCapture, runKeystrokes, p95FramesToPaint, percentOnTime, mulberry32, type Cadence, type KeystrokeScore, type RunSummary } from "./measure";
 import { SUBJECT_MIN_ON_TIME, SUBJECT_KEYS } from "./arms";
 import { openNoteForLatencyTest, buildFixtureNote, FIXTURE_NOTE_LINE_COUNT } from "./subject";

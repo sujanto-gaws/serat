@@ -5231,6 +5231,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "webview2-host"
+version = "0.0.0"
+dependencies = [
+ "tao",
+ "wry",
+]
+
+[[package]]
 name = "weezl"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

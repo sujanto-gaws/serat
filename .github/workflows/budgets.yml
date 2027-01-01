@@ -50,6 +50,16 @@ on:
         description: "With owner_gate_run: very few samples, to see only that the script works"
         type: boolean
         default: false
+      # Task #480. Report only: the NFR-PRF-02 harness in a WebView2 window on hosted
+      # Windows. As `owner_gate_run`: every other job is skipped, and a second mode is refused.
+      webview2_latency:
+        description: "Report only, gates nothing: run ONLY the editor latency harness in a WebView2 window; set no other mode (task #480)"
+        type: boolean
+        default: false
+      webview2_attach_only:
+        description: "With webview2_latency: stop after attaching and the controls"
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -72,7 +82,7 @@ jobs:
     name: "serat-app release guard: no test-hooks, bench-bridge confined, timing off is inert"
     runs-on: windows-latest
     timeout-minutes: 20
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -125,7 +135,7 @@ jobs:
     name: "NFR-MNT-02 · benchmark vault is deterministic"
     runs-on: windows-latest
     timeout-minutes: 10
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -154,7 +164,7 @@ jobs:
   # a skipped or failed download can never read as a measurement.
   build-app:
     name: "serat-app release binary for the app-driving budgets (no test-hooks)"
-    if: ${{ !inputs.owner_gate_run }}
+    if: ${{ !inputs.owner_gate_run && !inputs.webview2_latency }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -193,7 +203,7 @@ jobs:
     needs: vault
     runs-on: windows-latest
     timeout-minutes: 15
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -219,7 +229,7 @@ jobs:
     needs: vault
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.92
@@ -237,7 +247,7 @@ jobs:
     needs: [vault, build-app]
     runs-on: windows-latest
     timeout-minutes: 45
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -291,7 +301,7 @@ jobs:
     needs: [vault, build-app]
     runs-on: windows-latest
     timeout-minutes: 30
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -331,7 +341,7 @@ jobs:
     needs: [vault, build-app]
     runs-on: windows-latest
     timeout-minutes: 15
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -372,7 +382,7 @@ jobs:
   # Every step that pipes has `shell: bash` (GitHub then adds `-o pipefail`), the #168 rule.
   prf01-diagnostic-cold-start:
     name: "NFR-PRF-01 · DIAGNOSTIC (gates nothing) cold-start launches, ${{ matrix.arm }}"
-    if: ${{ inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     needs: [build-app]
     runs-on: windows-latest
     timeout-minutes: 40
@@ -414,7 +424,7 @@ jobs:
 
   prf01-diagnostic-serat-term:
     name: "NFR-PRF-01 · DIAGNOSTIC (gates nothing) Serat-term launches, ${{ matrix.arm }}"
-    if: ${{ inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     needs: [build-app]
     runs-on: windows-latest
     timeout-minutes: 40
@@ -463,7 +473,7 @@ jobs:
     needs: vault
     runs-on: windows-latest
     timeout-minutes: 15
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -510,7 +520,7 @@ jobs:
     needs: vault
     runs-on: windows-latest
     timeout-minutes: 15
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.92
@@ -548,7 +558,7 @@ jobs:
     needs: vault
     runs-on: windows-latest
     timeout-minutes: 20
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.92
@@ -582,7 +592,7 @@ jobs:
     needs: vault
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.92
@@ -615,7 +625,7 @@ jobs:
     needs: vault
     runs-on: windows-latest
     timeout-minutes: 20
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.92
@@ -650,7 +660,7 @@ jobs:
   prf05-range-scan:
     name: "NFR-PRF-05 · FR-STR-05 typed range over 10k notes is an indexed scan < 100 ms p95 (${{ matrix.os }})"
     needs: vault
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     strategy:
       fail-fast: false
       matrix:
@@ -691,7 +701,7 @@ jobs:
   prf05-query-shapes:
     name: "NFR-PRF-05 · every bound SQ query shape < 100 ms p95 at 20k (${{ matrix.os }})"
     needs: vault
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     strategy:
       fail-fast: false
       matrix:
@@ -726,7 +736,7 @@ jobs:
   sq-lowering-diff:
     name: "NFR-PRF-05 · SQ lowerings return the same rows over the 20k vault"
     needs: vault
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -745,7 +755,7 @@ jobs:
   prf09-extraction:
     name: "NFR-PRF-09 · extraction throughput over the vault's assets (report only: no threshold in the PRD yet)"
     needs: vault
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -790,7 +800,7 @@ jobs:
     name: "NFR-PRF-08 · every budget has an asserting job"
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -811,7 +821,7 @@ jobs:
   editor-latency:
     name: "NFR-PRF-02 · editor keystroke-to-paint, headless Chromium (report only, not gate-eligible)"
     runs-on: ubuntu-latest
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     continue-on-error: true
     timeout-minutes: 90
     steps:
@@ -927,7 +937,7 @@ jobs:
   editor-latency-real-ipc:
     name: "NFR-PRF-02 · editor keystroke-to-paint with real serat-app IPC (report only, not gate-eligible)"
     runs-on: ubuntu-latest
-    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run }}
+    if: ${{ !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency }}
     continue-on-error: true
     timeout-minutes: 110
     steps:
@@ -990,7 +1000,7 @@ jobs:
   # costs on a real desktop; the result file says so (desktop_portal).
   prf01-split-linux:
     name: "NFR-PRF-01 · split of S_shell and S_settle on Linux (by hand, report only)"
-    if: ${{ inputs.prf01_split && !inputs.owner_gate_run }}
+    if: ${{ inputs.prf01_split && !inputs.owner_gate_run && !inputs.webview2_latency }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1029,16 +1039,16 @@ jobs:
           path: serat-cold-start.json
           if-no-files-found: error
 
-  # Task #477. A dispatch asks for one thing. With `owner_gate_run` and another mode, nothing
-  # is measured and the run is red.
+  # Tasks #477, #480. A dispatch asks for one thing. With `owner_gate_run` or
+  # `webview2_latency` and another mode, nothing is measured and the run is red.
   refuse-mixed-modes:
     name: "dispatch inputs contradict each other"
-    if: ${{ inputs.owner_gate_run && (inputs.prf01_diagnostic || inputs.prf01_split) }}
+    if: ${{ (inputs.owner_gate_run && (inputs.prf01_diagnostic || inputs.prf01_split || inputs.webview2_latency)) || (inputs.webview2_latency && (inputs.prf01_diagnostic || inputs.prf01_split)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - run: |
-          echo "::error::Nothing was run. Set owner_gate_run without prf01_diagnostic or prf01_split, and dispatch again."
+          echo "::error::Nothing was run. Set owner_gate_run or webview2_latency alone, with no other mode, and dispatch again."
           exit 1
 
   # REPORT ONLY (task #477, NFR-PRF-08, ADR-0019). A test of the script the owner runs on
@@ -1048,7 +1058,7 @@ jobs:
   # or left a part unmeasured, not that a limit was missed.
   owner-gate-run:
     name: "owner gate-run script on hosted Windows (report only, by hand)"
-    if: ${{ inputs.owner_gate_run && !inputs.prf01_diagnostic && !inputs.prf01_split }}
+    if: ${{ inputs.owner_gate_run && !inputs.prf01_diagnostic && !inputs.prf01_split && !inputs.webview2_latency }}
     runs-on: windows-latest
     timeout-minutes: 180
     steps:
@@ -1080,6 +1090,72 @@ jobs:
           path: serat-gate-run.json
           if-no-files-found: ignore
 
+  # REPORT ONLY (task #480, NFR-PRF-02, NFR-PRF-08, ADR-0019). The editor latency harness in a
+  # real WebView2 window (bench/webview2-host), by hand. The specs, sample counts, controls and
+  # rules are those of `editor-latency`. A hosted runner's screen is virtual and it is not the
+  # reference machine: nothing here is a gate figure. Not in `budgets-gate`.
+  editor-latency-webview2:
+    name: "NFR-PRF-02 · editor latency in a WebView2 window (report only, by hand)"
+    if: ${{ inputs.webview2_latency && !inputs.owner_gate_run && !inputs.prf01_diagnostic && !inputs.prf01_split }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      SERAT_BENCH_DIST: ../../app/dist-bench
+      SERAT_SUBJECT_LABEL: webview2
+      SERAT_DUMP_DIR: out/dumps
+      SERAT_GLOBAL_TIMEOUT_MS: "3600000"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@1.92
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the bench bundle
+        working-directory: app
+        run: npm ci && npm run build:bench
+      - name: Build the WebView2 host and the IPC bridge
+        run: |
+          cargo build --release -p webview2-host
+          cargo build --example editor_ipc_bridge -p serat-app
+          echo "SERAT_WEBVIEW2_HOST=$PWD/target/release/webview2-host.exe" >> "$GITHUB_ENV"
+          echo "SERAT_IPC_BRIDGE=$PWD/target/debug/examples/editor_ipc_bridge.exe" >> "$GITHUB_ENV"
+      - name: Install the harness (no browser is downloaded)
+        working-directory: bench/editor-latency
+        run: npm ci
+      - name: Give the virtual screen room for a 1280x720 window
+        shell: pwsh
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Attach, and say what was reached
+        working-directory: bench/editor-latency
+        run: npx playwright test --project=attach --workers=1
+      - name: Controls, then subject
+        if: ${{ !cancelled() && !inputs.webview2_attach_only }}
+        working-directory: bench/editor-latency
+        run: npx playwright test --project=subject --workers=1
+      - name: Controls alone
+        if: ${{ !cancelled() && inputs.webview2_attach_only }}
+        working-directory: bench/editor-latency
+        run: npx playwright test --project=controls --workers=1
+      - name: Other scenarios and variants
+        if: ${{ !cancelled() && !inputs.webview2_attach_only }}
+        working-directory: bench/editor-latency
+        run: npx playwright test --project=scenarios --workers=1
+      - name: Real IPC arm
+        if: ${{ !cancelled() && !inputs.webview2_attach_only }}
+        working-directory: bench/editor-latency
+        run: npx playwright test --project=real-ipc --workers=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: editor-latency-webview2
+          path: bench/editor-latency/out/
+          if-no-files-found: ignore
+
 
   # A job skipped because a `needs` failed (build-app failing skips the three
   # app-driving jobs) is reported as skipped, and branch protection treats a skipped
@@ -1091,7 +1167,7 @@ jobs:
   # Windows (ADR-0019): green means they measured. Their -linux twins assert (task #168).
   budgets-gate:
     name: "budgets · every gating job succeeded"
-    if: always() && !inputs.prf01_diagnostic && !inputs.owner_gate_run
+    if: always() && !inputs.prf01_diagnostic && !inputs.owner_gate_run && !inputs.webview2_latency
     needs:
       - serat-app-release-guard
       - vault

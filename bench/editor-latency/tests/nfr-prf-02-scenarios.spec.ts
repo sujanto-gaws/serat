@@ -18,7 +18,8 @@
 // Every result line carries the engine version, binary and mode, and R. The IPC client is still the stub of
 // subject.ts (instant answers); the real-IPC arm is nfr-prf-02-real-ipc.spec.ts.
 import os from "node:os";
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "./webview2";
+import { type Page } from "@playwright/test";
 import { installCapture, runKeystrokes, percentOnTime, p95FramesToPaint, latencyDiagnostic, type Cadence } from "./measure";
 import { SUBJECT_MIN_ON_TIME, SUBJECT_KEYS } from "./arms";
 import { openNoteForLatencyTest, buildFixtureNote, fixtureVariant, type FixtureVariant, type OpenOptions } from "./subject";

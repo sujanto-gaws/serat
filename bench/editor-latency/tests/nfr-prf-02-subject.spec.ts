@@ -9,7 +9,8 @@
 // SERAT_SUBJECT_LABEL names it in the output; SERAT_DUMP_DIR (optional) receives one JSON file per
 // position x cadence with the per-key scores, for diagnosis (record/subject-report.mjs).
 // The positions are independent tests: one failing does not hide the others.
-import { test, expect, type Locator, type Page } from "@playwright/test";
+import { test, expect } from "./webview2";
+import { type Locator, type Page } from "@playwright/test";
 import { installCapture, runKeystrokes, percentOnTime, p95FramesToPaint, latencyDiagnostic, type Cadence } from "./measure";
 import { SUBJECT_MIN_ON_TIME, SUBJECT_KEYS } from "./arms";
 import { openNoteForLatencyTest } from "./subject";

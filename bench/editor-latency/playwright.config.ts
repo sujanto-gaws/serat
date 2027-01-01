@@ -38,6 +38,8 @@ export default defineConfig({
     trace: "off", // tracing screenshots load the page being timed
   },
   projects: [
+    // Task #480: how the harness reached a WebView2 window, and what that window is. Only with SERAT_WEBVIEW2_HOST.
+    { name: "attach", testMatch: /webview2-attach\.spec\.ts/ },
     { name: "unit", testMatch: /measure\.unit\.spec\.ts/, use: chromiumUse },
     { name: "controls", testMatch: /nfr-prf-02-controls\.spec\.ts/, dependencies: ["unit"], use: chromiumUse },
     // The gate: `npx playwright test --project=subject` runs unit, then controls, then subject; a failing

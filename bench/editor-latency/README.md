@@ -60,6 +60,40 @@ SERAT_IPC_BRIDGE=<target>/debug/examples/editor_ipc_bridge npx playwright test -
 
 Do not read a red subject test as "the editor is over budget" unless the controls passed in the same run on the same machine.
 
+## In a WebView2 window (task #480)
+
+Serves NFR-PRF-02, NFR-PRF-08; ADR-0019. Architecture §9.3 asks for a WebView2 run on the reference machine before the budget is signed off. The harness does that in `bench/webview2-host`, a window holding a WebView2 and nothing else.
+
+**How it attaches, and what was found first.**
+
+- The WebView2 loader has its own variable, `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`. The name is in the loader library Serat links (`webview2-com-sys` 0.38.2). Microsoft documents its value as added to the arguments the program passes, not replacing them.
+- wry 0.55.1 always passes arguments of its own (`create_environment`: `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`). Serat sets none, so its window runs with those. wry neither reads nor clears the variable.
+- So `--remote-debugging-port` can be given from outside, and Playwright attaches with `connectOverCDP`. Each window also gets a new `WEBVIEW2_USER_DATA_FOLDER`, so that it cannot join a running browser process without the port.
+- The `attach` project checks both on Windows, from the browser process's command line: the port arrived, and wry's arguments are still there. **Until that has passed on Windows, the two points above are read from code and documentation, not observed.**
+- The same variable would work on any WebView2 application, a release build of Serat included: that is the platform's doing. This work adds nothing to Serat and never starts it.
+
+**Why not Serat itself.** Serat loads only its own embedded release bundle (its navigation guard refuses the harness's loopback page), and that bundle has no `__seratBenchOpenNote`. Attaching would need a build of the app that differs from the shipped one, which is the architect's question.
+
+**What a run here shows.** The bench build of the editor, in the installed WebView2 runtime, with its real compositor and the display's refresh rate, set up by the same wry version with its default arguments, driven through the browser's input pipeline.
+
+**What it does not show.** Anything of Serat around the editor: Tauri's IPC transport and its initialisation scripts, the content security policy, the shell's window options, the indexer and other work of the app's process running beside the typing, and the shipped (non-bench) bundle. `real-ipc` reaches a real `serat-app` over loopback HTTP, as in Chromium, not over Tauri's transport.
+
+**Run it** (Windows; no browser download):
+
+```
+cargo build --release -p webview2-host
+(cd app && npm ci && npm run build:bench)
+cd bench/editor-latency && npm ci
+SERAT_WEBVIEW2_HOST=<target>/release/webview2-host.exe npx playwright test --project=attach
+SERAT_WEBVIEW2_HOST=... SERAT_BENCH_DIST=<checkout>/app/dist-bench npx playwright test --project=subject
+```
+
+`scenarios` and `real-ipc` run the same way. Without `SERAT_WEBVIEW2_HOST` the harness is the Chromium one, unchanged.
+
+**Conditions.** A 1280x720 viewport must fit on the screen (checked for every window). The display must refresh at 60 Hz: a run with R < 16 ms is rejected (§9.3), and a person sets the refresh rate. The windows stay on top; do not cover or use them. Architecture §9.3 also asks that run to compare a build with and one without the editor's scroll margins; this harness runs whichever bundle it is given.
+
+**On a hosted runner:** dispatch `budgets.yml` with `webview2_latency` on (`webview2_attach_only` stops after the controls). Report only.
+
 ## Numbers
 
 Quiet re-run 2026-11-24 (task #147): `docs/05-testing/reports/nfr-prf-02-quiet-rerun-2026-11.md`. The Tauri stub in `tests/subject.ts` now supplies `window.__SERAT_BOOT__` (a vault), because the shell hides the editor behind "No vault open" without one, and answers `mark_first_paint`, `mark_vault_usable` and `resolve_links` with a number, a number and an array; figures from before this change are not strictly comparable. The IPC bridge example could not be built with `--release` when that report was written (serat-app's `TEST_HOOKS` const assertions); `CARGO_PROFILE_DEV_OPT_LEVEL=3` gave an optimised build with debug assertions. Task #172 fixed that: see "Timing `save_patch` as shipped" below.

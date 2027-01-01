@@ -5,7 +5,7 @@
 //                 the table's first line draws the whole table again: key to paint.
 //   table-typing  keys typed in the heading above that table while it is drawn.
 import os from "node:os";
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./webview2";
 import { installCapture, runKeystrokes, p95FramesToPaint, percentOnTime } from "./measure";
 import { SUBJECT_MIN_ON_TIME, SUBJECT_KEYS } from "./arms";
 import { openNoteForLatencyTest, buildFixtureNote, FIXTURE_NOTE_LINE_COUNT } from "./subject";

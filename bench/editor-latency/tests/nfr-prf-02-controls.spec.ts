@@ -12,7 +12,7 @@
 //
 // Engine label: headless Chromium. Presentation timing there is a proxy for a real compositor, so a
 // result is NOT gate-eligible for NFR-PRF-02 until reproduced on a reference machine (WebView2).
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./webview2";
 import { namespaceSource, percentLate, percentOnTime, p95FramesToPaint, type Cadence } from "./measure";
 import { measureArm, POSITIVE_MIN_ON_TIME, NEGATIVE_MIN_LATE, gradedBandNote, type ArmName } from "./arms";
 import { ENGINE, RULE_STATEMENT, fmt, pct } from "./report";
