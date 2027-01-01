@@ -224,11 +224,23 @@ function fit(): void {
   scrolls.value = !!box && box.scrollHeight > box.clientHeight + 1;
 }
 watch([shown, open, stale, updating], () => fit(), { flush: "post" });
+/* A scroll that a key started is animated and goes on after `scrollTop` is set (#470). The animation ends with the
+   scroll box, so the box is taken away for one layout: nothing is painted in between, and the focus stays. */
+function toTop(box: HTMLElement): void {
+  if (box.scrollHeight > box.clientHeight) {
+    const listAt = list.value?.scrollTop ?? 0; // Chromium keeps the open list's place by itself; another engine may not
+    box.style.display = "none";
+    void box.offsetHeight;
+    box.style.display = "";
+    if (list.value) list.value.scrollTop = listAt;
+  }
+  box.scrollTop = 0;
+}
 // From the top for each note and each new set of words.
 watch(
   () => (content.value ? JSON.stringify([props.path, content.value]) : null),
   () => {
-    if (region.value) region.value.scrollTop = 0;
+    if (region.value) toTop(region.value);
   },
   { flush: "post" },
 );

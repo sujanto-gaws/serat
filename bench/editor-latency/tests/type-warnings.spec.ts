@@ -461,6 +461,45 @@ test("a short window: the closed bar scrolls, by keyboard too, and cuts nothing"
   await expect(bar(page)).toHaveAttribute("tabindex", "-1");
 });
 
+test("new words start at the top although the scroll of End is still running", async ({ page }) => {
+  await open(page, 400, 320);
+  await warn(page, [{ kind: "unreadable", field: "a-field-with-a-long-name", reason: "continued" }], "h9");
+  await bar(page).focus();
+  const at = () => bar(page).evaluate((box) => ({ top: box.scrollTop, focused: document.activeElement === box }));
+  /** The position once it has stood still for ten frames. */
+  const rest = () =>
+    bar(page).evaluate(async (box) => {
+      for (let frame = 0, last = -1; ; frame++) {
+        await new Promise(requestAnimationFrame);
+        if (box.scrollTop !== last) (last = box.scrollTop), (frame = 0);
+        else if (frame >= 10) return last;
+      }
+    });
+  for (const [i, wait] of [0, 30, 80].entries()) {
+    await page.keyboard.press("End");
+    await page.waitForTimeout(wait); // into the animation, which takes about 150 ms
+    await warn(page, [{ kind: "unreadable", field: `field-${i}-with-a-long-name`, reason: "continued" }], `h${10 + i}`);
+    await expect(bar(page)).toContainText(`field-${i}-`);
+    expect(await rest(), `${wait} ms after End`).toBe(0);
+    expect(await at()).toEqual({ top: 0, focused: true });
+  }
+});
+
+test("new words leave the open list where it stood, in a window so short that the bar scrolls too", async ({ page }) => {
+  await open(page, 400, 200);
+  await warn(page, many);
+  await page.getByTestId("type-warnings-toggle").click();
+  await page.locator(".type-warnings-list li").first().focus();
+  await page.keyboard.press("End");
+  const list = page.locator(".type-warnings-list");
+  const before = await list.evaluate((e) => e.scrollTop);
+  expect(before).toBeGreaterThan(0);
+  expect(await bar(page).evaluate((box) => box.scrollHeight > box.clientHeight)).toBe(true);
+  await warn(page, [...many.slice(0, -1), missing("another-one")], "h9");
+  await expect(list).toContainText("another-one");
+  expect(await list.evaluate((e) => e.scrollTop)).toBe(before);
+});
+
 test("typing with the bar open asks nothing and changes nothing in it", async ({ page }) => {
   await open(page);
   await warn(page, WARNINGS);
