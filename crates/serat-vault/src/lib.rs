@@ -769,7 +769,7 @@ impl Vault {
     /// [`VaultError::NotFound`] if it is gone, [`VaultError::PathEscapesVault`] if it
     /// resolves through a symlink (T-07), [`VaultError::Io`] otherwise.
     pub fn read(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
-        self.read_hooked(path, || {})
+        self.of_this_folder(path, self.read_hooked(path, || {})?)
     }
 
     /// [`Vault::read`] that may download, for the diff and the rebase of a note open in
@@ -781,13 +781,22 @@ impl Vault {
     /// As [`Vault::read`], without `NotLocal`.
     pub fn read_hydrating(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
         refuse_index_dir(path)?;
-        self.read_via(
+        let loaded = self.read_via(
             path,
             Hydrate::Yes,
             &mut LEASE_WAIT.clone(),
             || {},
             |file| file,
-        )
+        )?;
+        self.of_this_folder(path, loaded)
+    }
+
+    /// What was read of a note that is open, if the folder it came from is the vault's:
+    /// a stranger's note must not be shown as a change or a conflict (architecture
+    /// §3.4, rule 1). One stat in the usual case. The index's reads do not ask.
+    fn of_this_folder<T>(&self, path: &VaultPath, read: T) -> Result<T, VaultError> {
+        self.check_folder(path.as_str())?;
+        Ok(read)
     }
 
     /// Download a file the user explicitly opened (ADR-0018 item 5), without holding it
@@ -1360,6 +1369,7 @@ impl Vault {
             None,
             Hydrate::Yes,
         ))?;
+        let bytes = self.of_this_folder(path, bytes)?;
         let hash = hash_bytes(&bytes);
         if hash == base_hash {
             return Ok(None);

@@ -234,6 +234,39 @@ fn a_read_of_a_note_that_is_really_gone_is_still_not_found() {
     }
 }
 
+/// *Keep mine* and the external diff read the note first: a stranger's note of the same
+/// name must be neither.
+#[test]
+fn a_strangers_note_is_not_read_as_the_open_one() {
+    let f = Fixture::new();
+    let away = f.empty_in_place();
+    fs::write(f.root.join("top.md"), "stranger\n").expect("stranger");
+    let at = path("top.md");
+    for (what, answer) in [
+        ("read", f.vault.read(&at).map(drop)),
+        ("read_hydrating", f.vault.read_hydrating(&at).map(drop)),
+        (
+            "diff_against_disk",
+            f.vault
+                .diff_against_disk(&at, hash_bytes(b"old\n"), "old\n")
+                .map(drop),
+        ),
+    ] {
+        assert!(
+            matches!(
+                answer,
+                Err(VaultError::VaultFolder {
+                    problem: FolderProblem::NotRecognised,
+                    ..
+                })
+            ),
+            "{what}: {answer:?}"
+        );
+    }
+    f.back(&away);
+    assert_eq!(f.vault.read(&at).expect("back").bytes, b"old\n");
+}
+
 /// An ignored path is answered to the index as gone, which removes its row.
 #[test]
 fn an_ignored_path_is_not_gone_while_the_folder_is() {
