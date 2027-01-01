@@ -249,8 +249,8 @@ No decision changes. **Serves:** NFR-PRF-05, NFR-PRF-09.
 - *Against it:* up to 50 saves in 1,000 may take any time at all, and the run is still green. The printed count and the longest save show it, but nothing fails.
 
 **Outcome B: the rule in force, with its one excused save.**
-- The amendments of 2026-11-26 are extended from `prf03-save-to-index` to this scenario, word for word: one save above 50 ms is excused if a checkpoint ran during it or the vault's files took the time. Two or more leave the run undecided.
-- **Run 3 would then be undecided.** Its longest save had neither cause, and a merge is not an excuse in that rule. The file excuse can never apply here, because `p1-save-tail` has no phases for writing the note's file.
+- The amendments of 2026-11-26 are extended from `prf03-save-to-index` to this scenario, word for word: one save above 50 ms is excused if it overlapped a checkpoint and at least 20 saves of the run did, or if the vault's files took the time. Two or more leave the run undecided.
+- **Run 3 would then be undecided.** Its longest save had neither cause, no save of that run overlapped a checkpoint, and a merge is not an excuse in that rule. The file excuse can never apply here, because `p1-save-tail` has no phases for writing the note's file.
 - *For it:* no save above 50 ms goes by without a cause that is not Serat's work.
 - *Against it:* on this evidence the scenario would probably stay undecided on the reference computer too, and with it the P1 figure for NFR-PRF-03. First the merge would have to leave the save, for example into idle time on the writer's own thread (architecture §3.1.1). That is a change to the index writer, not planned and not measured.
 
@@ -258,7 +258,7 @@ No decision changes. **Serves:** NFR-PRF-05, NFR-PRF-09.
 
 **If hosted Linux proves too noisy** (either outcome). The Linux job of point 3 asserts once the owner has answered. If two of its first ten runs on `main` are red and the commits did not touch the save path, the job prints its figures and asserts no more, with those runs recorded here. Point 2 cannot give that by itself, since its condition (a) is never true for a computer that the harness rates as eligible; so this amendment allows it for this one job. Two in ten is a chosen number. The gate figure is not affected: it comes from the reference computer only.
 
-**What is built before the answer** (task #485): the count, the p95 and the longest save are printed, and the verdict is made in one function, in which the answer changes one branch (architecture §3.1.1). A run on the reference computer can be read under either outcome afterwards.
+**What is built before the answer** (task #485): the number of saves above 50 ms with their causes, the p95, the longest save and the number that overlapped a checkpoint are printed. The verdict is made in one function by the rule in force: within if no save is above 50 ms, over if all are, and otherwise undecided. The answer changes only the last of these (architecture §3.1.1). A run on the reference computer can be read under either outcome afterwards.
 
 **Objections recorded.** code-reviewer, who refused the first text: the rule stood in `architecture.md`, and a wider excuse is an amendment of this ADR. Upheld. test-engineer has not been asked yet; task #485 is that exchange.
 
