@@ -2584,5 +2584,7 @@ mod held_lock_tests;
 #[cfg(test)]
 mod type_check_tests;
 
+#[cfg(all(test, unix))]
+mod root_lost_tests;
 #[cfg(test)]
 mod spawn_guard_tests;

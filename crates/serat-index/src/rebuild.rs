@@ -310,11 +310,7 @@ fn build_waiting(
         queue_depth,
     } = build;
     let path = index_path(index_dir);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| IndexError::Io {
-            message: format!("could not create {}: {err}", parent.display()),
-        })?;
-    }
+    crate::lock::create_index_dir(index_dir)?;
 
     #[cfg(any(test, feature = "test-hooks"))]
     if hold::is_held(&path.with_file_name("build.refused")) {
