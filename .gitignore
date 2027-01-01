@@ -9,6 +9,8 @@ node_modules/
 # Generated benchmark vault — regenerate with the bench/vaultgen command (NFR-MNT-02)
 /bench/vaults/
 /bench/out/
+/serat-cold-start.json
+/serat-cold-start.part
 /bench/.out/
 
 # OS / editor

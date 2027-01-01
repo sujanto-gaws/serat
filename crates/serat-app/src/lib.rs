@@ -665,7 +665,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
         // job is registering the plugin and narrowing its capability grant
         // (capabilities/default.json) to exactly http/https/mailto -- task
         // #37 -- rather than the plugin's own wider `tel:`-including default.
-        .plugin(tauri_plugin_opener::init())
+        .plugin(opener_plugin())
         // #151: the native folder dialog, called from `choose_vault` only. No `dialog:*`
         // permission is granted to the webview (capabilities/default.json), so the
         // plugin's own commands are unreachable from it.
@@ -939,7 +939,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
                     )
                 );
             }
-            let window = WebviewWindowBuilder::new(
+            let mut builder = WebviewWindowBuilder::new(
                 app,
                 MAIN_WINDOW_LABEL,
                 WebviewUrl::App("index.html".into()),
@@ -979,8 +979,18 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
             // owns (design goal 1, T-07). Nothing in P1 wants one.
             .on_download(|_webview, event| {
                 !matches!(event, tauri::webview::DownloadEvent::Requested { .. })
-            })
-            .build()?;
+            });
+            // Task #219: only a traced start watches the files being served, and it
+            // only reads which one.
+            if trace_build {
+                let startup = Arc::clone(&state.startup);
+                builder = builder.on_web_resource_request(move |request, _response| {
+                    if is_entry_script(request.uri().path()) {
+                        startup.mark_entry_served();
+                    }
+                });
+            }
+            let window = builder.build()?;
             if trace_build {
                 eprintln!(
                     "{}",
@@ -1089,6 +1099,15 @@ pub(crate) fn on_close_requested(
         .is_ok()
 }
 
+/// The opener plugin without the script it injects by default (task #440; FR-EDT-02,
+/// NFR-SEC-01; T-01, T-02). That script opens an anchor on Ctrl or Shift+click, or with
+/// `target=_blank`, past the front end's own checks of the URL.
+fn opener_plugin<R: tauri::Runtime>() -> impl tauri::plugin::Plugin<R> {
+    tauri_plugin_opener::Builder::new()
+        .open_js_links_on_click(false)
+        .build()
+}
+
 /// The longest `RunEvent::Exit` (on the main thread) waits for the vault to close. Past
 /// it the process exits with the vault unclosed: the clean-close marker is then unset
 /// and the next open compares mtimes, which it does anyway.
@@ -1128,6 +1147,12 @@ fn close_with_deadline(state: &Arc<AppState>, deadline: std::time::Duration) {
 fn settings_geometry() -> (f64, f64) {
     let window = settings::WindowSettings::default();
     (window.width, window.height)
+}
+
+/// Whether a served file is the front end's entry script, whose delivery is the trace's
+/// `entry_served` point (task #219, architecture §3.4).
+fn is_entry_script(path: &str) -> bool {
+    path == "/boot.js"
 }
 
 /// Wait for the vault-usable mark, write the trace, and exit.
@@ -1187,6 +1212,8 @@ fn spawn_benchmark_exit(
                 Ok(SaveBenchmarkResult::default())
             };
 
+            // Task #219: asked here, off the main thread and after every mark.
+            startup.set_webview_version(tauri::webview_version().ok());
             let code = match save_result {
                 Err(problem) => {
                     eprintln!("serat: {problem}");
@@ -1330,7 +1357,55 @@ pub fn webview_bundle() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    /// TC-247: only `boot.js` is stamped, and the name is the bundle's own.
+    #[test]
+    fn only_the_entry_script_is_the_entry_served_point() {
+        assert!(is_entry_script("/boot.js"));
+        for other in [
+            "/",
+            "/index.html",
+            "/shell.css",
+            "/assets/boot.js",
+            "/boot.js.map",
+        ] {
+            assert!(!is_entry_script(other), "{other}");
+        }
+        assert!(webview_bundle().join("boot.js").is_file());
+    }
+
     use super::*;
+    use crate::ipc::PaintPoints;
+
+    /// Task #440: the webview gets no click handler from the opener plugin. Not on Windows:
+    /// building a plugin for `Wry` links the window runtime into this test binary, which
+    /// then fails to start there (`STATUS_ENTRYPOINT_NOT_FOUND`, F-345, ADR-0012; see
+    /// `tests/acl_behaviour.rs`). The next test holds the registration on every system.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_opener_plugin_injects_no_script() {
+        use tauri::plugin::Plugin;
+        let ours = opener_plugin::<tauri::Wry>();
+        assert_eq!(ours.name(), "opener");
+        assert!(ours.initialization_script().is_none());
+        assert!(ours.initialization_script_2().is_none());
+        // The plugin's own default does inject one, so the check above can see it.
+        let theirs = tauri_plugin_opener::init::<tauri::Wry>();
+        assert!(theirs.initialization_script().is_some());
+    }
+
+    /// Task #440: ours, built with its click handler off, is the only opener plugin the
+    /// application registers. Reads the source, so it runs on every system.
+    #[test]
+    fn the_only_opener_plugin_registered_is_the_one_without_its_script() {
+        // A checkout on Windows may have CRLF line endings.
+        let source = include_str!("lib.rs").replace('\r', "");
+        let (product, _) = source
+            .split_once("\n#[cfg(test)]\nmod tests {")
+            .expect("the tests module");
+        assert_eq!(product.matches("tauri_plugin_opener::").count(), 1);
+        assert!(product.contains(".plugin(opener_plugin())"));
+        assert!(product.contains(".open_js_links_on_click(false)"));
+    }
 
     #[test]
     fn the_event_name_is_the_one_the_contract_declares() {
@@ -1775,12 +1850,12 @@ mod tests {
         let startup = Startup::begin_with(None);
         startup.mark_window_created();
         startup
-            .mark_first_paint(42.0, 20.0)
+            .mark_first_paint(42.0, 20.0, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_watcher(startup::WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
         let trace = startup.trace().expect("complete");
         write_trace(&trace, None).expect("stdout");
 
@@ -1808,12 +1883,12 @@ mod tests {
         let startup = Startup::begin_with(None);
         startup.mark_window_created();
         startup
-            .mark_first_paint(42.0, 20.0)
+            .mark_first_paint(42.0, 20.0, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_watcher(startup::WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
         let trace = startup.trace().expect("complete");
 
         let report = BenchmarkExitReport {
@@ -1962,12 +2037,12 @@ mod tests {
         let startup = Startup::begin_with(None);
         startup.mark_window_created();
         startup
-            .mark_first_paint(42.0, 20.0)
+            .mark_first_paint(42.0, 20.0, PaintPoints::default())
             .expect("valid paint evidence");
         startup.mark_index_settled();
         startup.mark_watcher(startup::WatcherOutcome::Registered);
         startup.mark_buffer_rendered();
-        startup.mark_tree_first_screen(startup.elapsed_ms());
+        startup.mark_tree_first_screen(startup.elapsed_ms(), None, None);
         let trace = startup.trace().expect("complete");
         let report = BenchmarkExitReport {
             trace: &trace,

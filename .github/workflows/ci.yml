@@ -378,11 +378,13 @@ jobs:
   # Task #410 (NFR-USE-01, FR-VLT-12, FR-BIN-05; index-state-copy.md, "The strip when crowded"): the status
   # strip's layout in Chromium, on the committed bundle (frontend-bundle holds it to app/ source). jsdom lays
   # nothing out, so no vitest test can see this. It always runs: a check that skips itself when a push changed
-  # nothing of its own shows green over a main that an earlier push broke. About 40 s on a hosted runner.
+  # nothing of its own shows green over a main that an earlier push broke. The cases took 3 to 5 minutes on a
+  # hosted runner (2026-12-31; on main 85a85b4 all 108 passed in 5.0 min and a 5-minute limit failed the step).
+  # Each Playwright project has a step and a limit of its own.
   strip-layout:
     name: status strip layout in Chromium
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -394,15 +396,27 @@ jobs:
         timeout-minutes: 5
         uses: ./.github/actions/apt-install
       - name: Install the harness and Chromium only
+        id: install
         timeout-minutes: 25
         working-directory: bench/editor-latency
         run: |
           npm ci
           npx playwright install chromium --with-deps
       - name: The acceptance cases
-        timeout-minutes: 5
+        timeout-minutes: 12
         working-directory: bench/editor-latency
         run: npx playwright test --project=strip
+      # Task #219, TC-247: where the page's start-up points are, on the same bundle and browser.
+      - name: The start-up points (TC-247)
+        timeout-minutes: 5
+        working-directory: bench/editor-latency
+        run: npx playwright test --project=points
+      # About 15 s. Runs also when the cases above failed, so that one run shows both.
+      - name: Following a link with real mouse gestures
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        working-directory: bench/editor-latency
+        run: npx playwright test --project=follow
 
   # Task #247 (NFR-MNT-01, NFR-PRF-08, C-06; FR-EDT-08, US-14: TC-033's front-end undo cases;
   # NFR-USE-03, US-38: the contrast tests in app/src/styles): type-check and vitest on both OSes.
