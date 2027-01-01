@@ -102,12 +102,15 @@ impl Vault {
     /// [`VaultError::Io`] if the root cannot be read. When `start` is not the root and
     /// has vanished (a rename racing the walk) nothing is listed and that is not an
     /// error: the event that renamed it is on its way to the stream.
+    ///
+    /// [`VaultError::VaultFolder`] if the folder is lost when the walk ends, whatever
+    /// `on_dir` has been given by then: such a walk feeds no catch-up.
     pub fn walk_tree(
         &self,
         start: &str,
         on_dir: impl FnMut(&str, Vec<RawEntry>),
     ) -> Result<WalkSummary, VaultError> {
-        self.walk_tree_inner(start, false, on_dir)
+        self.listed_in_this_folder(self.walk_tree_inner(start, false, on_dir))
     }
 
     /// [`Vault::walk_tree`] with each file entry carrying `size` and `mtime_ms`, for the
@@ -124,7 +127,7 @@ impl Vault {
         start: &str,
         on_dir: impl FnMut(&str, Vec<RawEntry>),
     ) -> Result<WalkSummary, VaultError> {
-        self.walk_tree_inner(start, true, on_dir)
+        self.listed_in_this_folder(self.walk_tree_inner(start, true, on_dir))
     }
 
     fn walk_tree_inner(

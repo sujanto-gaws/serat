@@ -503,7 +503,7 @@ impl Vault {
     ///
     /// [`VaultError::Io`] only if the vault root cannot be read.
     pub fn walk_dir(&self, dir: &VaultPath) -> Result<Vec<serat_core::SourceEntry>, VaultError> {
-        walk::walk_dir(self, dir)
+        self.listed_in_this_folder(walk::walk_dir(self, dir))
     }
 
     pub(crate) fn path_locks(&self) -> &atomic::PathLocks {
@@ -756,8 +756,19 @@ impl Vault {
     /// [`VaultError::Io`] if the root itself cannot be read. A directory that cannot
     /// be read part-way through is skipped rather than fatal: one unreadable folder
     /// must not stop a vault from indexing (design goal 5).
+    /// [`VaultError::VaultFolder`] if the folder is lost when the walk ends: the index
+    /// drops the rows a walk does not list, and an empty mount point lists nothing.
     pub fn walk(&self) -> Result<Vec<serat_core::SourceEntry>, VaultError> {
-        walk::walk(self)
+        self.listed_in_this_folder(walk::walk(self))
+    }
+
+    /// A listing counts only if the folder is still the vault's after it was made.
+    pub(crate) fn listed_in_this_folder<T>(
+        &self,
+        listed: Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
+        self.check_folder(&display(self.root()))?;
+        listed
     }
 
     /// Read a file and hash it, **never downloading**: an online-only file is refused
