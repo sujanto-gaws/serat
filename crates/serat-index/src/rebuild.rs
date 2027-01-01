@@ -356,7 +356,14 @@ fn build_waiting(
         wait_for_held_batch(&writer, hold_wait, closing)?;
         match index_one(source, parser, &writer, &entry, &mut timing) {
             Ok(()) => {}
-            Err(Skip) => skipped += 1,
+            Err(Unindexed::Skip) => skipped += 1,
+            // The folder is not the vault's: every later note would be skipped too,
+            // and the index marked ready without them.
+            Err(Unindexed::Lost(err)) => {
+                return Err(IndexError::Vault {
+                    message: err.to_string(),
+                });
+            }
         }
     }
 
@@ -462,7 +469,13 @@ fn truncate_wal(db: &Path) {
     }
 }
 
-struct Skip;
+/// Why a walked file got no row.
+enum Unindexed {
+    /// This file: it is counted, and the build goes on.
+    Skip,
+    /// The vault's folder: the build ends.
+    Lost(VaultError),
+}
 
 /// Time spent in each phase, accumulated across files.
 #[derive(Debug, Default)]
@@ -490,7 +503,7 @@ fn index_one(
     writer: &WriterHandle,
     entry: &SourceEntry,
     timing: &mut Phases,
-) -> Result<(), Skip> {
+) -> Result<(), Unindexed> {
     let path = &entry.path;
     // Not stored locally: listed by path, never loaded (ADR-0018 item 6, C5). Not a
     // skipped file.
@@ -525,7 +538,8 @@ fn index_one(
                 },
                 Duration::ZERO,
             ),
-            Err(_) => return Err(Skip),
+            Err(err @ VaultError::VaultFolder { .. }) => return Err(Unindexed::Lost(err)),
+            Err(_) => return Err(Unindexed::Skip),
         }
     };
     timing.parse += parse;
@@ -541,7 +555,7 @@ fn index_one(
     // its thread and is charged at the barrier. What this measures is the producer
     // being held up, which is the number that says the writer is the bottleneck.
     let submitting = Instant::now();
-    let result = writer.submit_blocking(op).map_err(|_| Skip);
+    let result = writer.submit_blocking(op).map_err(|_| Unindexed::Skip);
     timing.producer_wait += submitting.elapsed();
     result
 }
@@ -813,6 +827,55 @@ mod tests {
             assert_eq!(error.kind(), IndexErrorKind::Store);
             assert_eq!(error.cause(), IndexCause::Other);
         }
+    }
+
+    /// Task #455: the folder goes while the notes are read.
+    #[test]
+    fn a_folder_lost_while_the_notes_are_read_ends_the_build() {
+        use crate::external::support::LineParser;
+
+        struct Lost {
+            reads: AtomicUsize,
+        }
+        impl NoteSource for Lost {
+            fn entries(&self) -> Result<Vec<SourceEntry>, VaultError> {
+                Ok((0..30)
+                    .map(|i| SourceEntry {
+                        path: VaultPath::new(format!("n{i}.md")).expect("path"),
+                        kind: serat_core::NoteKind::Note,
+                        size: 1,
+                        mtime_ms: 1,
+                        local: None,
+                    })
+                    .collect())
+            }
+
+            fn load(&self, path: &VaultPath) -> Result<LoadedNote, VaultError> {
+                let read = self.reads.fetch_add(1, Ordering::SeqCst);
+                let path = path.as_str().to_owned();
+                if read < 10 {
+                    // One unreadable file in a folder that is there is only skipped.
+                    return Err(VaultError::NotFound { path });
+                }
+                Err(VaultError::VaultFolder {
+                    path,
+                    problem: serat_core::FolderProblem::NotRecognised,
+                })
+            }
+        }
+        let dir = tempfile::tempdir().expect("temp");
+        let source = Lost {
+            reads: AtomicUsize::new(0),
+        };
+        let error = rebuild(
+            &source,
+            &LineParser::default(),
+            dir.path(),
+            &dir.path().join("index"),
+        )
+        .expect_err("not ready without its notes");
+        assert!(matches!(error, IndexError::Vault { .. }), "{error:?}");
+        assert_eq!(source.reads.load(Ordering::SeqCst), 11);
     }
 
     #[test]

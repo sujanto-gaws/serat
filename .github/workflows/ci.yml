@@ -144,7 +144,8 @@ jobs:
             | jq -r 'select(.executable != null and .target.name == "root_lost_mount") | .executable')
           test -x "$program"
           out=$(sudo unshare --mount --propagation private \
-            env SERAT_ROOTLOST_MOUNT=1 timeout 120 "$program" --ignored --nocapture)
+            env SERAT_ROOTLOST_MOUNT=1 timeout 120 "$program" --ignored --nocapture) ||
+            { echo "$out"; exit 1; }
           echo "$out"
           # A run that matched no test passes too.
           grep -q "test result: ok. 1 passed" <<<"$out"

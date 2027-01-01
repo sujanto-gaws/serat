@@ -88,7 +88,7 @@ use serat_core::{
 };
 
 pub use echo::EchoSuppressor;
-pub use folder::TokenKeeper;
+pub use folder::{FolderAnswer, TokenKeeper, TokenLook};
 pub use gitignore::{GitignoreAppended, gitignore_ignores_serat};
 pub use hash::hash_bytes;
 pub use identity::FileIdentity;
@@ -259,6 +259,8 @@ impl Vault {
             seam: Seam::default(),
         };
         vault.reload_ignore_file();
+        // Remembered for the checks of an absence. A look that fails says nothing.
+        let _ = vault.look_for_serat();
         Ok(vault)
     }
 
@@ -503,7 +505,8 @@ impl Vault {
     ///
     /// [`VaultError::Io`] only if the vault root cannot be read.
     pub fn walk_dir(&self, dir: &VaultPath) -> Result<Vec<serat_core::SourceEntry>, VaultError> {
-        self.listed_in_this_folder(walk::walk_dir(self, dir))
+        self.part_unread()?;
+        walk::walk_dir(self, dir)
     }
 
     pub(crate) fn path_locks(&self) -> &atomic::PathLocks {
@@ -759,16 +762,25 @@ impl Vault {
     /// [`VaultError::VaultFolder`] if the folder is lost when the walk ends: the index
     /// drops the rows a walk does not list, and an empty mount point lists nothing.
     pub fn walk(&self) -> Result<Vec<serat_core::SourceEntry>, VaultError> {
-        self.listed_in_this_folder(walk::walk(self))
+        // Before too: an empty mount point that is listed, with the drive back by the
+        // end, would pass the check there with nothing listed.
+        self.part_unread()?;
+        walk::walk(self)
     }
 
-    /// A listing counts only if the folder is still the vault's after it was made.
-    pub(crate) fn listed_in_this_folder<T>(
-        &self,
-        listed: Result<T, VaultError>,
-    ) -> Result<T, VaultError> {
-        self.check_folder(&display(self.root()))?;
-        listed
+    /// The end of a walk: only a folder that is still the vault's publishes its list of
+    /// refused names, and its listing.
+    pub(crate) fn end_listing(&self, scope: &str, refused: Vec<Refusal>) -> Result<(), VaultError> {
+        self.check_folder_for_absence(&display(self.root()))?;
+        self.refusals().replace_scope(scope, refused);
+        Ok(())
+    }
+
+    /// Asked before a walk, and where a part of one fails. The walk starts, or goes on
+    /// without that part, only in the vault's folder: a folder that has gone, and may be
+    /// back by the end, would leave a short listing.
+    pub(crate) fn part_unread(&self) -> Result<(), VaultError> {
+        self.check_folder_for_absence(&display(self.root()))
     }
 
     /// Read a file and hash it, **never downloading**: an online-only file is refused
