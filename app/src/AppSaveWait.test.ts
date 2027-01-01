@@ -1076,6 +1076,19 @@ describe("a save refused because the file changed on disk", () => {
     expect(notice()).toContain("deleted on disk");
   });
 
+  it("deleted while the difference is out, which then fails: no *Compare* under the deletion\u2019s notice", async () => {
+    replies.save_patch = () => Promise.reject(STALE_A);
+    const q = question();
+    await start();
+    await type("!");
+    await idle(1000);
+    await report({ kind: "deleted" });
+    q.refuse({ kind: "io", path: "a.md", message: "x" });
+    await idle();
+    expect(notice()).toContain("deleted on disk");
+    expect(at("save-blocked").exists()).toBe(false);
+  });
+
   it("a passing message cannot take the deletion\u2019s place", async () => {
     await refused();
     await report({ kind: "deleted" });
@@ -1131,7 +1144,7 @@ describe("a save refused because the file changed on disk", () => {
     await idle(4999);
     expect(lines()).toContain(LINE);
     await idle(1);
-    expect(panel().text()).toContain("It is not saved yet");
+    expect(panel().text()).toContain("It changed on disk, and Serat is still comparing the two.");
     expect(panel().text()).not.toContain("Serat could not save it");
     expect(sent("choose_vault")).toHaveLength(0);
   });

@@ -576,11 +576,11 @@ async function handleChange(b: EditorBuffer, change: Extract<ExternalChange, { k
   applyChange(b, change);
 }
 
-/** Resolves `true` when the answer shows the file is there, `false` when it is not or nothing was learnt. */
 /** The question about the difference that is out for a buffer, so that a vault switch can wait for its answer. */
 const diffQuestions = new WeakMap<EditorBuffer, Promise<unknown>>();
 /** How long a switch waits for that answer: one that never comes holds nothing up. */
 const QUESTION_WAIT_MS = 5_000;
+/** Resolves `true` when the answer shows the file is there, `false` when it is not or nothing was learnt. */
 function requestFreshDiff(b: EditorBuffer, askAgain = true): Promise<boolean> {
   const asked = askFreshDiff(b, askAgain);
   diffQuestions.set(b, asked);
@@ -609,7 +609,7 @@ async function askFreshDiff(b: EditorBuffer, askAgain: boolean): Promise<boolean
       // serat-app no longer holds the base bytes: no guess, conflict path (§2).
       conflict.value = { change: null, newHash: current };
       return true;
-    } else if (b.isStale && conflict.value === null) {
+    } else if (b.isStale && conflict.value === null && !deleted.value) {
       // The request failed outright after a refused save: nothing explains the refusal, so say so
       // (persistently) rather than sit at "Unsaved" with no indication (editor.md, StaleHash).
       blocked.value = true;
@@ -992,7 +992,8 @@ function notSavedCause(): NotSavedCause | null {
   if (b.isSaving) return "pending";
   if (b.matchesBase) return null;
   // Refused, and the disk not yet asked why: nothing says the note cannot be written.
-  return b.lastSaveFailed && !(b.isStale && diffQuestions.has(b)) ? "unwritable" : "pending";
+  if (b.isStale && diffQuestions.has(b)) return "comparing";
+  return b.lastSaveFailed ? "unwritable" : "pending";
 }
 
 /** Every `app://closing` is answered, whatever vault it names: only the open vault is closed, so the question is

@@ -2,7 +2,7 @@
 // FR-VLT-01, NFR-REL-01, task #390). The words are the spec's, verbatim.
 
 /** Why the open note is not saved, as the check that said so found it. */
-export type NotSavedCause = "unwritable" | "conflict" | "deleted" | "deleted-typed" | "pending";
+export type NotSavedCause = "unwritable" | "conflict" | "comparing" | "deleted" | "deleted-typed" | "pending";
 
 export const refusedLine = (name: string): string => `vault not switched: ${name} is not saved`;
 
@@ -10,6 +10,8 @@ export const REFUSED_GUIDANCE: Record<NotSavedCause, string> = {
   unwritable:
     "Serat could not save it. Fix the cause and save, or undo what you typed since it stopped saving, then open the vault again. If neither works, copy the text before closing Serat: closing discards it.",
   conflict: "Choose a version in the notice on the note, then open the vault again.",
+  comparing:
+    "It changed on disk, and Serat is still comparing the two. Wait a moment, then open the vault again. If this stays, copy the text before closing Serat: closing discards it.",
   deleted: "It was deleted on disk. Save to recreate it, or open another note to leave it. Then open the vault again.",
   "deleted-typed":
     "It was deleted on disk. Save to recreate it, then open the vault again. If it cannot be saved, copy the text before closing Serat: closing discards it.",

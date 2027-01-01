@@ -330,7 +330,7 @@ One item in the status strip, after the messages and before the theme control, a
 | `last changes lost: <path> was not saved before its vault closed`, one per note of a closed vault that still held unwritten text once nothing was writing it any more: a save failed, never ran, or left newer typing behind | `Dismiss`, or Serat closing. No timer and no other event removes it |
 | The failed save's message, the "is back" message, `not opened: …` | When the open note's text is safe, as above |
 
-**While the save-blocked line shows** (`Not saved — file changed on disk` with `Compare`: the difference could not be asked for), this item leaves out the open note's stale line. There is no notice on the note for that line to point to, and the save-blocked line says the same and has the action. The item's other lines stay, and it is absent if it has none. `Not saved. The status bar says why.` is said once per failure episode, since no notice announces this case. **Not built:** the change is in the save path (`App.vue`).
+**While the save-blocked line shows** (`Not saved — file changed on disk` with `Compare`: the difference could not be asked for), this item leaves out the open note's stale line. There is no notice on the note for that line to point to, and the save-blocked line says the same and has the action. The item's other lines stay, and it is absent if it has none. `Not saved. The status bar says why.` is said once per failure episode, since no notice announces this case.
 
 The loss comes first in the sentence, so that cutting the end never hides it. It is not worded `not saved`, because nothing will retry it. It says "its vault closed" and not "the previous vault", which would be wrong after a second switch. The path follows the file-name rule of `search-panel.md`, *Hits in binaries*.
 
@@ -440,6 +440,8 @@ architecture.md §3.1.1 item 6 rules that the vault is not changed unless the op
 | Under 500 ms | Nothing |
 | 500 ms | The strip message `Saving before switching vaults…`, as for the other wait |
 | 2 s | A line in the not-saved line takes its place: `vault not switched yet: still saving <path>` |
+
+A save refused because the file changed on disk is followed by the question what changed. The check waits 5 s at most for that answer, and then refuses the switch with the sentence for a difference that has not arrived (*A refused vault switch*; #411).
 
 **The panel** has the line, then:
 
