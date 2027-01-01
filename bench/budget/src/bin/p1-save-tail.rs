@@ -52,6 +52,11 @@
 //! ```text
 //! cargo run --release -p budget --bin p1-save-tail -- --vault 20k --iterations 1000 --gap-ms 1000
 //! ```
+//!
+//! **`--assert`** (task #485; architecture §3.1.1, *who measures this scenario*): this is
+//! NFR-PRF-03's first gating scenario, and [`judge`] gives its verdict. Exit 0 within the
+//! limit, 1 over it, 2 undecided or not measured. It judges only the reporting
+//! configuration: 1,000 saves, 1 s apart, on the 20k vault's most linked-to note.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -69,6 +74,61 @@ use serat_core::{
     IndexOp, IndexWriter as _, LoadedNote, NoteKind, NoteParser as _, NoteSource as _, VaultPath,
 };
 use serat_index::{ActorOptions, CheckpointStats};
+
+/// NFR-PRF-03's limit, and the series its first gating scenario asks for.
+const LIMIT_MS: f64 = budget::PRF03_SAVE_TO_INDEX.product_limit_ms;
+const GATE_SAVES: usize = 1000;
+const GATE_GAP_MS: u64 = 1000;
+const GATE_WARMUP: usize = 5;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Within,
+    Over,
+    Undecided,
+}
+
+impl Verdict {
+    fn exit(&self) -> u8 {
+        match self {
+            Self::Within => 0,
+            Self::Over => 1,
+            Self::Undecided => 2,
+        }
+    }
+}
+
+/// **The one place the verdict is made**, from the total of every save (ms). The rule in
+/// force for a scenario with no excuse: a run with saves on both sides of the limit has
+/// decided nothing. ADR-0019's proposed amendment for the hub-note save waits for the
+/// owner; the answer changes the last branch and nothing else.
+fn judge(totals: &[f64]) -> Verdict {
+    match totals.iter().filter(|&&t| t > LIMIT_MS).count() {
+        0 => Verdict::Within,
+        n if n == totals.len() => Verdict::Over,
+        _ => Verdict::Undecided,
+    }
+}
+
+/// Why `--assert` will not judge this configuration, or `None`.
+fn not_judged(a: &Args) -> Option<&'static str> {
+    if a.iterations != GATE_SAVES {
+        Some("only 1000 saves are judged")
+    } else if a.gap_ms != GATE_GAP_MS || a.warmup != GATE_WARMUP {
+        Some("only a 1000 ms gap after 5 warm-up saves is judged")
+    } else if a.vault != "20k" || a.note.is_some() {
+        Some("only the most linked-to note of the 20k vault is judged")
+    } else if a.autockpt != 0
+        || a.automerge.is_some()
+        || a.ckpt_between
+        || a.bare
+        || a.commit_observer
+    {
+        Some("a run with a diagnostic switch is not judged")
+    } else {
+        None
+    }
+}
 
 /// The auto-checkpoint threshold the hook re-implements for the #53 diagnostic. 0 never
 /// checkpoints (the product's checkpointer does).
@@ -267,14 +327,19 @@ fn cpu_jiffies() -> Option<(u64, u64, u64)> {
     Some((total - idle, total, own))
 }
 
-fn loadavg() -> (String, u32) {
-    let s = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+/// What is printed for a fact that only `/proc` holds, where there is none.
+const NOT_READ: &str = "not read on this system";
+
+/// The load averages and the number of runnable processes.
+fn loadavg() -> (String, Option<u32>) {
+    let Ok(s) = std::fs::read_to_string("/proc/loadavg") else {
+        return (NOT_READ.to_owned(), None);
+    };
     let f: Vec<&str> = s.split_whitespace().collect();
     let running = f
         .get(3)
         .and_then(|r| r.split('/').next())
-        .and_then(|r| r.parse().ok())
-        .unwrap_or(0);
+        .and_then(|r| r.parse().ok());
     (
         f.iter().take(3).copied().collect::<Vec<_>>().join(" "),
         running,
@@ -283,14 +348,13 @@ fn loadavg() -> (String, u32) {
 
 /// CPU-bound build processes elsewhere on the host: `env.rs` reports none on Linux,
 /// so the attestation is taken here from /proc/*/comm.
-fn build_processes() -> usize {
+fn build_processes() -> Option<usize> {
     const NAMES: [&str; 8] = [
         "rustc", "cc1", "cc1plus", "ld", "lld", "rust-lld", "collect2", "link",
     ];
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return 0;
-    };
-    dir.filter_map(Result::ok)
+    let dir = std::fs::read_dir("/proc").ok()?;
+    let found = dir
+        .filter_map(Result::ok)
         .filter(|e| {
             e.file_name()
                 .to_string_lossy()
@@ -300,7 +364,8 @@ fn build_processes() -> usize {
         .filter(|e| {
             std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| NAMES.contains(&c.trim()))
         })
-        .count()
+        .count();
+    Some(found)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -320,14 +385,15 @@ struct Rec {
     n_log: i32,
     n_ckpt: i32,
     ckpt_err: bool,
-    /// The checkpointer had a checkpoint in progress when the save started or ended.
+    /// A checkpoint of the checkpointer's ran during some part of the save.
     ckpt_overlap: bool,
     segs_before: u32,
     segs_after: u32,
     levels_after: Vec<u32>,
     /// Share of the machine's CPU not used by this process over the cycle ending here.
-    foreign_busy: f64,
-    running_procs: u32,
+    /// `None` where `/proc` is not there to say (Windows).
+    foreign_busy: Option<f64>,
+    running_procs: Option<u32>,
 }
 
 /// A named phase and how to read it from one save.
@@ -348,6 +414,7 @@ struct Args {
     ckpt_between: bool,
     bare: bool,
     commit_observer: bool,
+    assert: bool,
     csv: Option<String>,
 }
 
@@ -371,6 +438,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         ckpt_between: false,
         bare: false,
         commit_observer: false,
+        assert: false,
         csv: None,
     };
     let mut it = args.iter();
@@ -393,6 +461,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--checkpoint-between" => a.ckpt_between = true,
             "--bare" => a.bare = true,
             "--commit-observer" => a.commit_observer = true,
+            "--assert" => a.assert = true,
             "--csv" => a.csv = Some(val()?),
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -416,8 +485,14 @@ fn hub_note(db: &Path) -> Result<String, String> {
     .map_err(|e| e.to_string())
 }
 
-fn run(args: &[String]) -> Result<(), String> {
+fn run(args: &[String]) -> Result<ExitCode, String> {
     let a = parse_args(args)?;
+    // Before the long run, not after it.
+    if a.assert
+        && let Some(why) = not_judged(&a)
+    {
+        return Err(format!("--assert: {why}"));
+    }
     let vault = ensure_vault(&a.vault)?;
     let index_dir = std::env::temp_dir().join(format!("serat-bench-tail-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&index_dir);
@@ -440,7 +515,12 @@ fn run(args: &[String]) -> Result<(), String> {
     result
 }
 
-fn measure(a: &Args, index_dir: &Path, vault_root: &Path, notes: usize) -> Result<(), String> {
+fn measure(
+    a: &Args,
+    index_dir: &Path,
+    vault_root: &Path,
+    notes: usize,
+) -> Result<ExitCode, String> {
     let db = serat_index::index_path(index_dir);
     let note = match &a.note {
         Some(n) => n.clone(),
@@ -516,7 +596,11 @@ fn measure(a: &Args, index_dir: &Path, vault_root: &Path, notes: usize) -> Resul
         .map_err(|e| e.to_string())?;
 
     let one_save = |rec: &mut Rec| -> Result<(), String> {
-        let ck_at_start = health.checkpoint_in_progress();
+        let runs = || {
+            let s = health.stats();
+            s.passive_runs + s.restart_runs
+        };
+        let (ck_at_start, runs_at_start) = (health.checkpoint_in_progress(), runs());
         let t0 = Instant::now();
         let loaded: LoadedNote = source.load(&path).map_err(|e| format!("load: {e}"))?;
         let t1 = Instant::now();
@@ -536,7 +620,9 @@ fn measure(a: &Args, index_dir: &Path, vault_root: &Path, notes: usize) -> Resul
         let t3 = Instant::now();
         writer.flush().map_err(|e| e.to_string())?;
         let t4 = Instant::now();
-        rec.ckpt_overlap = ck_at_start || health.checkpoint_in_progress();
+        // The run count catches a checkpoint that began and ended inside the save.
+        rec.ckpt_overlap =
+            ck_at_start || health.checkpoint_in_progress() || runs() != runs_at_start;
         rec.read = ms(t1 - t0);
         rec.parse = ms(t2 - t1);
         rec.submit = ms(t3 - t2);
@@ -593,7 +679,7 @@ fn measure(a: &Args, index_dir: &Path, vault_root: &Path, notes: usize) -> Resul
     let mut recs: Vec<Rec> = Vec::with_capacity(a.iterations);
     // A run that dies (the host's disk filled once, at save 903) still reports what it has.
     let mut aborted: Option<String> = None;
-    let mut build_samples: Vec<usize> = vec![builds_start];
+    let mut build_samples: Vec<usize> = builds_start.into_iter().collect();
     let mut jiff = cpu_jiffies();
     let run_started = Instant::now();
     let mut last_flush = Instant::now();
@@ -617,12 +703,12 @@ fn measure(a: &Args, index_dir: &Path, vault_root: &Path, notes: usize) -> Resul
         if let (Some((b0, t0, o0)), Some((b1, t1, o1))) = (jiff, now_j) {
             let total = t1.saturating_sub(t0).max(1);
             let foreign = b1.saturating_sub(b0).saturating_sub(o1.saturating_sub(o0));
-            rec.foreign_busy = foreign as f64 / total as f64 * 100.0;
+            rec.foreign_busy = Some(foreign as f64 / total as f64 * 100.0);
         }
         jiff = now_j;
-        rec.running_procs = loadavg().1.saturating_sub(1);
+        rec.running_procs = loadavg().1.map(|r| r.saturating_sub(1));
         if i % 10 == 0 {
-            build_samples.push(build_processes());
+            build_samples.extend(build_processes());
         }
         if !a.bare {
             levels = fts_levels(&side)?;
@@ -645,7 +731,7 @@ fn measure(a: &Args, index_dir: &Path, vault_root: &Path, notes: usize) -> Resul
         }
     }
     let (load_end, _) = loadavg();
-    build_samples.push(build_processes());
+    build_samples.extend(build_processes());
     let wal_bytes_end = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
     drop(side);
     drop(ckpt_conn);
@@ -696,7 +782,7 @@ fn measure(a: &Args, index_dir: &Path, vault_root: &Path, notes: usize) -> Resul
                 .join("/");
             let _ = writeln!(
                 out,
-                "{i},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{},{},{lv},{:.1},{}",
+                "{i},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{},{},{lv},{},{}",
                 r.total,
                 r.read,
                 r.parse,
@@ -713,13 +799,91 @@ fn measure(a: &Args, index_dir: &Path, vault_root: &Path, notes: usize) -> Resul
                 r.n_ckpt,
                 r.segs_before,
                 r.segs_after,
-                r.foreign_busy,
-                r.running_procs
+                r.foreign_busy
+                    .map_or_else(String::new, |f| format!("{f:.1}")),
+                r.running_procs.map_or_else(String::new, |r| r.to_string())
             );
         }
         std::fs::write(csv, out).map_err(|e| format!("{csv}: {e}"))?;
     }
-    Ok(())
+    // Last, so that a caller that keeps the end of the output keeps these.
+    hub_lines(a, &recs);
+    if !a.assert {
+        return Ok(ExitCode::SUCCESS);
+    }
+    if recs.len() != a.iterations {
+        return Err(format!(
+            "--assert: {} of {} saves completed, so nothing is judged",
+            recs.len(),
+            a.iterations
+        ));
+    }
+    let totals: Vec<f64> = recs.iter().map(|r| r.total).collect();
+    let verdict = judge(&totals);
+    let p95 = p95_of(&totals);
+    println!(
+        "NFR-PRF-03 hub-note save verdict: {}",
+        match verdict {
+            Verdict::Within => format!("within the limit of {LIMIT_MS} ms (p95 {p95:.2} ms)"),
+            Verdict::Over => format!("over the limit of {LIMIT_MS} ms (p95 {p95:.2} ms)"),
+            Verdict::Undecided => format!(
+                "undecided: saves on both sides of {LIMIT_MS} ms, waits for the owner, ADR-0019 (p95 {p95:.2} ms)"
+            ),
+        }
+    );
+    Ok(ExitCode::from(verdict.exit()))
+}
+
+fn p95_of(totals: &[f64]) -> f64 {
+    let mut s = Samples::new();
+    for t in totals {
+        s.push(Duration::from_secs_f64(t / 1000.0));
+    }
+    s.percentile(0.95)
+}
+
+/// What either answer to ADR-0019 needs: every save above the limit with its phases, the
+/// p95, the longest save, and the saves that overlapped a checkpoint.
+fn hub_lines(a: &Args, recs: &[Rec]) {
+    let n = recs.len();
+    let totals: Vec<f64> = recs.iter().map(|r| r.total).collect();
+    let longest = (0..n)
+        .max_by(|&x, &y| totals[x].total_cmp(&totals[y]))
+        .unwrap_or(0);
+    let line = |i: usize| {
+        let r = &recs[i];
+        format!(
+            "#{i} total {:.2} = read {:.2} + parse {:.2} + submit {:.2} + wake {:.2} + statements {:.2} + COMMIT {:.2} + checkpoint {:.2} + post {:.2} ms; checkpoint overlapped: {}; search-index merge: {}",
+            r.total,
+            r.read,
+            r.parse,
+            r.submit,
+            r.wake,
+            r.stmts,
+            r.commit,
+            r.ckpt,
+            r.post,
+            if r.ckpt_overlap || r.ran { "yes" } else { "no" },
+            match (a.bare, r.segs_after < r.segs_before) {
+                (true, _) => "not read",
+                (false, true) => "yes",
+                (false, false) => "no",
+            }
+        )
+    };
+    let over: Vec<usize> = (0..n).filter(|&i| totals[i] > LIMIT_MS).collect();
+    println!();
+    println!(
+        "NFR-PRF-03 hub-note save: {} of {n} saves above {LIMIT_MS} ms; p95 {:.2} ms; longest {:.2} ms; saves that overlapped a checkpoint: {} of {n}",
+        over.len(),
+        p95_of(&totals),
+        totals[longest],
+        recs.iter().filter(|r| r.ckpt_overlap || r.ran).count(),
+    );
+    for &i in &over {
+        println!("  above {LIMIT_MS} ms: {}", line(i));
+    }
+    println!("  longest: {}", line(longest));
 }
 
 fn stat_line(name: &str, f: fn(&Rec) -> f64, recs: &[Rec]) -> String {
@@ -800,21 +964,25 @@ fn report(
         }
     );
     println!("environment: {env}");
+    println!("machine load average (1/5/15 min): start {load_start} · end {load_end}");
     let (mn, mx) = (
         builds.iter().min().copied().unwrap_or(0),
         builds.iter().max().copied().unwrap_or(0),
     );
-    let busy = builds.iter().filter(|&&b| b > 0).count();
-    println!("machine load average (1/5/15 min): start {load_start} · end {load_end}");
-    println!(
-        "concurrent_build_processes (rustc, cc1, cc1plus, ld, lld, rust-lld, collect2, link; {} samples, one per 10 saves plus start/end): min {mn} · max {mx} · samples with any: {busy}{}",
-        builds.len(),
-        if mx == 0 {
-            " · attested 0"
-        } else {
-            " · NOT 0, the run is not quiet"
-        }
-    );
+    if builds.is_empty() {
+        println!("concurrent_build_processes: {NOT_READ}");
+    } else {
+        let busy = builds.iter().filter(|&&b| b > 0).count();
+        println!(
+            "concurrent_build_processes (rustc, cc1, cc1plus, ld, lld, rust-lld, collect2, link; {} samples, one per 10 saves plus start/end): min {mn} · max {mx} · samples with any: {busy}{}",
+            builds.len(),
+            if mx == 0 {
+                " · attested 0"
+            } else {
+                " · NOT 0, the run is not quiet"
+            }
+        );
+    }
     println!("wal file at start {wal_start} B · at end {wal_end} B");
     println!();
     println!("per-phase, ms (nearest-rank percentiles over {n} saves):");
@@ -947,7 +1115,7 @@ fn report(
     for &i in order.iter().take(25) {
         let r = &recs[i];
         println!(
-            "  #{i:<4} {:>7.1} | {:>5.1} {:>5.1} {:>5.1} {:>7.1} {:>7.1} {:>6.1}{} {:>5.1} | {:>4} {}->{} {:>5.1}% {}",
+            "  #{i:<4} {:>7.1} | {:>5.1} {:>5.1} {:>5.1} {:>7.1} {:>7.1} {:>6.1}{} {:>5.1} | {:>4} {}->{} {} {}",
             r.total,
             r.read,
             r.parse,
@@ -960,8 +1128,10 @@ fn report(
             r.frames,
             r.segs_before,
             r.segs_after,
-            r.foreign_busy,
+            r.foreign_busy
+                .map_or_else(|| "cpu -".to_owned(), |f| format!("{f:>5.1}%")),
             r.running_procs
+                .map_or_else(|| "-".to_owned(), |r| r.to_string())
         );
     }
     // For the saves above the run's own p95 total: which phase carries the excess, and
@@ -992,12 +1162,20 @@ fn report(
             let mean = tail.iter().map(|r| f(r)).sum::<f64>() / tail.len() as f64;
             println!("  {name:<24} {:+8.2}", mean - median_of(recs, f));
         }
+        let foreign = |rs: &[&Rec]| {
+            let read: Vec<f64> = rs.iter().filter_map(|r| r.foreign_busy).collect();
+            if read.is_empty() {
+                NOT_READ.to_owned()
+            } else {
+                format!("{:.1}%", read.iter().sum::<f64>() / read.len() as f64)
+            }
+        };
         println!(
-            "  of those saves: {} had a checkpoint · {} had the FTS5 segment count fall · mean foreign CPU {:.1}% (all saves: {:.1}%)",
+            "  of those saves: {} had a checkpoint · {} had the FTS5 segment count fall · mean foreign CPU {} (all saves: {})",
             tail.iter().filter(|r| r.ran).count(),
             tail.iter().filter(|r| r.segs_after < r.segs_before).count(),
-            tail.iter().map(|r| r.foreign_busy).sum::<f64>() / tail.len() as f64,
-            recs.iter().map(|r| r.foreign_busy).sum::<f64>() / n as f64
+            foreign(&tail),
+            foreign(&recs.iter().collect::<Vec<_>>())
         );
     }
 }
@@ -1005,10 +1183,74 @@ fn report(
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("p1-save-tail: {e}");
-            ExitCode::FAILURE
+            // With --assert, 1 means a miss and nothing else.
+            ExitCode::from(if args.iter().any(|a| a == "--assert") {
+                2
+            } else {
+                1
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(extra: &[&str]) -> Args {
+        let all: Vec<String> = extra.iter().map(|s| (*s).to_owned()).collect();
+        parse_args(&all).unwrap()
+    }
+
+    // NFR-PRF-03, task #485: the three rows of architecture §3.1.1.
+    #[test]
+    fn a_series_is_within_over_or_undecided_by_how_many_saves_exceed_50_ms() {
+        let mut totals = vec![50.0; 1000];
+        assert_eq!(judge(&totals), Verdict::Within);
+        totals[7] = 50.01;
+        assert_eq!(judge(&totals), Verdict::Undecided);
+        assert_eq!(judge(&vec![50.01; 1000]), Verdict::Over);
+        let mut nearly = vec![60.0; 1000];
+        nearly[0] = 10.0;
+        assert_eq!(judge(&nearly), Verdict::Undecided);
+        assert_eq!(
+            [Verdict::Within, Verdict::Over, Verdict::Undecided].map(|v| v.exit()),
+            [0, 1, 2]
+        );
+    }
+
+    // NFR-PRF-03, task #485: only the reporting configuration is judged.
+    #[test]
+    fn assert_judges_only_the_scenario_the_prd_states() {
+        assert_eq!(
+            not_judged(&args(&[
+                "--vault",
+                "20k",
+                "--iterations",
+                "1000",
+                "--gap-ms",
+                "1000"
+            ])),
+            None
+        );
+        assert_eq!(not_judged(&args(&["--csv", "x.csv", "--assert"])), None);
+        for other in [
+            &["--iterations", "999"][..],
+            &["--iterations", "2000"],
+            &["--gap-ms", "0"],
+            &["--warmup", "0"],
+            &["--vault", "50k"],
+            &["--note", "a.md"],
+            &["--wal-autocheckpoint", "1000"],
+            &["--fts-automerge", "0"],
+            &["--checkpoint-between"],
+            &["--bare"],
+            &["--commit-observer"],
+        ] {
+            assert!(not_judged(&args(other)).is_some(), "{other:?}");
         }
     }
 }

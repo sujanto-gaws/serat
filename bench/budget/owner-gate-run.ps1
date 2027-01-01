@@ -93,8 +93,9 @@ $parts = @(
     (New-Part 'serat-term' 'P1' 'NFR-PRF-01' 3 'prf01-serat-term' $ref @('--iterations', '2'))
     (New-Part 'cold-start' 'P1' 'NFR-PRF-01' 5 'prf01-cold-start' $ref @('--iterations', '2'))
     (New-Part 'save-to-index' 'P1' 'NFR-PRF-03' 4 'prf03-save-to-index' $ref @('--iterations', '5'))
+    (New-Part 'hub-save' 'P1' 'NFR-PRF-03' 19 'p1-save-tail' @('--vault', '20k', '--iterations', '1000', '--gap-ms', '1000', '--assert') @('--vault', '20k', '--iterations', '5', '--gap-ms', '50'))
     (New-Part 'rebuild' 'P1' 'NFR-PRF-04' 4 'prf04-full-rebuild' $ref @('--iterations', '1'))
-    (New-Part 'external-change' 'P1' 'FR-VLT-04' 8 'p1-external-change' @('--vault', '20k', '--single', '100', '--batches', '20', '--assert') @('--vault', '20k', '--single', '3', '--batches', '2', '--assert'))
+    (New-Part 'external-change' 'P1' 'FR-VLT-04' 8 'p1-external-change' @('--vault', '20k', '--single', '100', '--batches', '20', '--assert', '--quiesce-checkpointer') @('--vault', '20k', '--single', '3', '--batches', '2', '--assert', '--quiesce-checkpointer'))
     (New-Part 'file-tree' 'P1' 'FR-VLT-01' 3 'p1-tree-path' @('--vault', '20k', '--assert') @('--iterations', '3', '--cold-iterations', '1'))
     (New-Part 'switcher-20k' 'P1' 'NFR-PRF-06' 3 'p1-switcher' @('--vault', '20k', '--assert') @('--passes', '1'))
     (New-Part 'switcher-50k' 'P1' 'NFR-PRF-06' 7 'p1-switcher' @('--vault', '50k') @('--passes', '1'))
@@ -190,6 +191,8 @@ $computer = [ordered]@{
     windows       = "$($os.Caption) build $($os.BuildNumber)"
     processor     = "$((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)".Trim()
     logical_cores = [Environment]::ProcessorCount
+    # What Windows says the screen refreshes at (task #480). Read only.
+    screen_hz     = [int[]]@(Get-CimInstance Win32_VideoController | Where-Object { $_.CurrentRefreshRate } | ForEach-Object { $_.CurrentRefreshRate })
     memory_gb     = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
     webview2      = Get-WebView2Version
     rustc         = "$(& rustc --version)"
@@ -380,6 +383,14 @@ function Get-Outcome($Part, $Run, $Figures) {
         }
         return "COULD NOT MEASURE: exit $($Run.Code)"
     }
+    if ($Part.Name -eq 'hub-save') {
+        $verdict = @($out | Where-Object { $_ -match '^NFR-PRF-03 hub-note save verdict:' })
+        if ($Sample -and $Run.Code -eq 0) { return 'reported, not judged' }
+        if ($Run.Code -eq 0 -and @($verdict -match ': within ').Count -gt 0) { return 'within the limit' }
+        if ($Run.Code -eq 1 -and @($verdict -match ': over ').Count -gt 0) { return 'MISSED the limit' }
+        if ($Run.Code -eq 2 -and @($verdict -match ': undecided').Count -gt 0) { return 'UNDECIDED: saves on both sides of the limit, waits for the owner' }
+        return "COULD NOT MEASURE: exit $($Run.Code)"
+    }
     if ($Run.Code -eq 0) {
         if (-not $Part.Judged) { return 'reported, not judged' }
         if (@($out | Where-Object { $_ -match 'report-only here' }).Count -gt 0) { return 'reported, not judged here (not gate eligible)' }
@@ -397,11 +408,17 @@ function Get-Main($Part, $Run, $Figures) {
     $out = @($Run.Out)
     if ($Part.Exe -like 'prf*') {
         foreach ($f in @($Figures | Where-Object { $_.PSObject.Properties['value_ms'] })) {
-            $lines += "$($f.budget_id): $($f.statistic) $($f.value_ms) ms, max $($f.max_ms) ms, limit $($f.limit_ms) ms, n=$($f.samples_n)"
+            # A figure that is not a gate has its old limit beside it, which is not applied.
+            $limit = if ($f.PSObject.Properties['gated'] -and -not $f.gated) { 'reported, not judged' } else { "limit $($f.limit_ms) ms" }
+            $lines += "$($f.budget_id): $($f.statistic) $($f.value_ms) ms, max $($f.max_ms) ms, $limit, n=$($f.samples_n)"
         }
+        # For a save over the limit, where its time went.
+        $lines += @($out | Where-Object { $_ -match '^\s+(over limit\s|sample\s+\d+ [\d.]+ ms:)' } | Select-Object -First 7)
         for ($i = 0; $i -lt $out.Count; $i++) {
             if ($out[$i] -match 'scale independence') { $lines += $out[$i..([math]::Min($i + 3, $out.Count - 1))] }
         }
+    } elseif ($Part.Name -eq 'hub-save') {
+        $lines += @($out | Where-Object { $_ -match '^NFR-PRF-03 hub-note save|^  longest: ' })
     } elseif ($Part.Name -eq 'query-shapes') {
         $lines += @($out | Where-Object { $_ -match '\sp95\s+[\d.]+ ms' } |
             Sort-Object { [double][regex]::Match($_, 'p95\s+([\d.]+)').Groups[1].Value } -Descending | Select-Object -First 5)
@@ -412,7 +429,7 @@ function Get-Main($Part, $Run, $Figures) {
         }
     } else {
         $pattern = switch -Wildcard ($Part.Name) {
-            'external-change' { '^(single|batch): p95|^write to visible' }
+            'external-change' { '^(single|batch): p95|^write to visible|^checkpointer quiet' }
             'file-tree' { 'p95 .* max|Rust-side lower bound' }
             'switcher-*' { 'own row|keystroke 3|(default|heading) mode .* max' }
             'range-scan' { 'p95 .*limit' }
@@ -440,7 +457,8 @@ foreach ($part in $wanted) {
     if ($Sample -and $part.Few.Count -gt 0) {
         # Only the counts change: they follow the part's own arguments, except where a
         # harness refuses a count given twice.
-        $arguments = [string[]]$(if ($part.Name -eq 'external-change') { $part.Few } else { $part.Arguments + $part.Few })
+        # p1-save-tail also refuses to judge a short series, so --assert is left out.
+        $arguments = [string[]]$(if (@('external-change', 'hub-save') -contains $part.Name) { $part.Few } else { $part.Arguments + $part.Few })
     }
     $status = 'not run'
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -472,7 +490,9 @@ foreach ($part in $wanted) {
             Where-Object { $_.LastWriteTimeUtc -ge $since } |
             ForEach-Object { Hide-Personal ([IO.File]::ReadAllText($_.FullName)) | ConvertFrom-Json })
         $attempt.figures = $figures
-        $attempt.output = [string[]](Get-Last $run.Out 400)
+        # hub-save ends with one line for each save above the limit, up to all 1,000.
+        $keep = if ($part.Name -eq 'hub-save') { 1500 } else { 400 }
+        $attempt.output = [string[]](Get-Last $run.Out $keep)
         $outcome = Get-Outcome $part $run $figures
         $measured = -not $outcome.StartsWith('COULD NOT MEASURE')
         $attempt.main = [string[]]@(Get-Main $part $run $figures)
@@ -515,6 +535,9 @@ foreach ($p in $parts) {
 Write-Host ''
 if ($unfinished -gt 0) {
     Write-Host "$unfinished part(s) still to run. Run the same command again; finished parts are skipped."
+}
+if (@($done.Values | Where-Object { @($_.attempts)[-1].verdict -cmatch 'UNDECIDED|MISSED|NOT VALID' }).Count -gt 0) {
+    Write-Host 'Some parts are not "within the limit". Send the file all the same; we will say whether a second run is needed.'
 }
 Write-Host 'Done. The result is the file serat-gate-run.json at the top of the Serat folder.'
 Write-Host 'Send only that file. Nothing was sent anywhere. You can now put real-time protection back as you had it.'

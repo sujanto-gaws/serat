@@ -70,6 +70,8 @@ const ITERATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// The same for the 100-note batch shape (task #167). Not gated, so it may not reject a run
 /// by being slow; it still rejects a run that never completes.
 const BATCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest `--quiesce-checkpointer` waits before it gives up.
+const QUIESCE_LIMIT: Duration = Duration::from_secs(180);
 /// Quiet time between iterations, so stragglers (a second event for a path already
 /// indexed) belong to the iteration that caused them and not to the next one.
 const SETTLE: Duration = Duration::from_millis(300);
@@ -758,11 +760,21 @@ fn run(args: &[String]) -> Result<bool, String> {
     std::thread::sleep(Duration::from_secs(1));
     while rx.try_recv().is_ok() {}
 
+    // The owner's gate run asks for this (task #477): FR-VLT-04 is stated for "a warm
+    // index", and straight after the rebuild above the index is still being checkpointed.
+    // How long that took is printed, so that it is not lost.
     if quiesce {
+        let began = Instant::now();
         let mut quiet_since = Instant::now();
         let mut seen = handle.wal_health().stats().passive_runs;
         while quiet_since.elapsed() < Duration::from_secs(3) {
             std::thread::sleep(Duration::from_millis(50));
+            if began.elapsed() > QUIESCE_LIMIT {
+                return Err(format!(
+                    "the checkpointer was not quiet within {} s of the rebuild",
+                    QUIESCE_LIMIT.as_secs()
+                ));
+            }
             let now = handle.wal_health().stats().passive_runs;
             if now != seen || handle.wal_health().checkpoint_in_progress() {
                 seen = now;
@@ -770,6 +782,10 @@ fn run(args: &[String]) -> Result<bool, String> {
             }
         }
         while rx.try_recv().is_ok() {}
+        eprintln!(
+            "checkpointer quiet {:.1} s after the watcher settled, 3 s of that the quiet asked for; this wait is in no figure",
+            began.elapsed().as_secs_f64()
+        );
     }
 
     let mut run = Run {

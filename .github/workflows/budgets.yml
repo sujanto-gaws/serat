@@ -1056,6 +1056,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.92
       - uses: Swatinem/rust-cache@v2
       - name: Run the script
+        # Exit 1 means a part is still to run, which is what the next step is for.
+        continue-on-error: true
         shell: powershell
         env:
           SAMPLE: ${{ inputs.owner_gate_sample }}
@@ -1064,15 +1066,34 @@ jobs:
           if ($env:SAMPLE -eq 'true') { $extra += '-Sample' }
           powershell -NoProfile -ExecutionPolicy Bypass -File bench\budget\owner-gate-run.ps1 -Commit $env:GITHUB_SHA @extra
           exit $LASTEXITCODE
-      - name: Run it again, which should find nothing left to do
+      - name: Start it again, which runs only what is left
         shell: powershell
         env:
           SAMPLE: ${{ inputs.owner_gate_sample }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          # So that something is left even when the first start finished everything,
+          # the cheapest part is taken out of the result file.
+          $file = Join-Path $pwd 'serat-gate-run.json'
+          $before = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+          $before.parts = @($before.parts | Where-Object { $_.name -ne 'range-scan' })
+          [IO.File]::WriteAllText($file, (ConvertTo-Json $before -Depth 12), (New-Object Text.UTF8Encoding($false)))
+          $finished = @{}
+          foreach ($part in $before.parts) {
+            if ($part.status -eq 'measured') { $finished[$part.name] = @($part.attempts).Count }
+          }
           $extra = @('-Rehearsal')
           if ($env:SAMPLE -eq 'true') { $extra += '-Sample' }
           powershell -NoProfile -ExecutionPolicy Bypass -File bench\budget\owner-gate-run.ps1 -Commit $env:GITHUB_SHA @extra
-          exit $LASTEXITCODE
+          $code = $LASTEXITCODE
+          $after = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+          foreach ($part in $after.parts) {
+            if ($finished.ContainsKey($part.name) -and @($part.attempts).Count -ne $finished[$part.name]) {
+              throw "a finished part was run again: $($part.name)"
+            }
+          }
+          if (@($after.parts | Where-Object { $_.name -eq 'range-scan' }).Count -ne 1) { throw 'the part that was left did not run' }
+          exit $code
       - uses: actions/upload-artifact@v4
         if: always()
         with:
