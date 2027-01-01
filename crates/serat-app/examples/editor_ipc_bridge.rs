@@ -123,6 +123,12 @@ fn dispatch(state: &AppState, command: &str, payload: &Value) -> Value {
             Ok(a) => answer(state.backlinks(a)),
             Err(e) => bad(e),
         },
+        // Task #370: the type warning bar asks about the open note on every `index://changed`.
+        "note_warnings" => match args::<NotePathArgs>(payload) {
+            Ok(a) => answer(state.note_warnings(a)),
+            Err(e) => bad(e),
+        },
+        "type_registry" => answer(state.type_registry()),
         // Task #374: a visible query block runs again on every `index://changed`.
         "query" => match args::<QueryArgs>(payload) {
             Ok(a) => answer(state.query(&a)),
