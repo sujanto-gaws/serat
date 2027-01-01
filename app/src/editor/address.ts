@@ -19,7 +19,10 @@ export type Address =
 // `new URL` drops tabs and line ends and trims controls on its own, so they are refused before it.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const SCHEME = /^([a-z][a-z0-9+.-]*):/i;
-const EMAIL = /^[^\s@/:?#<>]+@[^\s@/:?#<>]+\.[^\s@/:?#<>]+$/;
+const EMAIL = /^[^\s@/:?#<>]+@([^\s@/:?#<>]+)$/;
+/** An address written bare: its domain has a dot inside it. Two steps, as one pattern took the square of the
+ * domain's length, each time a table was drawn (#448; NFR-PRF-02). */
+const isEmail = (text: string): boolean => EMAIL.exec(text)?.[1]!.slice(1, -1).includes(".") ?? false;
 
 export function readAddress(written: string): Address {
   if (CONTROL.test(written)) return { kind: "bad" };
@@ -27,7 +30,7 @@ export function readAddress(written: string): Address {
   if (text.startsWith("<") && text.endsWith(">")) text = text.slice(1, -1).trim();
   // Bare addresses the Markdown reading makes into links without a scheme.
   if (/^www\./i.test(text)) text = `http://${text}`;
-  else if (EMAIL.test(text)) text = `mailto:${text}`;
+  else if (isEmail(text)) text = `mailto:${text}`;
   const scheme = SCHEME.exec(text)?.[1].toLowerCase();
   if (scheme === undefined) return { kind: "path" };
   if (scheme !== "http" && scheme !== "https" && scheme !== "mailto") return { kind: "scheme" };

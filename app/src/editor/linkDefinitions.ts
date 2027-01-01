@@ -67,8 +67,9 @@ export const definitionsField = StateField.define<Definitions>({
   },
 });
 
-/** Anything in square brackets that could name a definition. */
-const LABEL = /\[((?:\\.|[^\\[\]])+)\]/g;
+/** Anything in square brackets that could name a definition. An escaped mark is taken first and alone, so that a
+ * run of `\[` is not read again from each of them. */
+const LABEL = /\\[^]|\[((?:\\.|[^\\[\]])+)\]/g;
 
 /** The defined labels that `texts` name: all that a widget drawing them depends on. */
 export function definedIn(texts: readonly string[], counts: ReadonlyMap<string, number>): ReadonlySet<string> {
@@ -77,7 +78,8 @@ export function definedIn(texts: readonly string[], counts: ReadonlyMap<string, 
   for (const text of texts) {
     if (text.indexOf("[") < 0) continue;
     for (const found of text.matchAll(LABEL)) {
-      const label = normalLabel(found[1]!);
+      if (found[1] === undefined) continue;
+      const label = normalLabel(found[1]);
       if (counts.has(label)) used.add(label);
     }
   }
