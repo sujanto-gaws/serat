@@ -2,8 +2,13 @@
 // FR-VLT-01, NFR-REL-01, NFR-USE-01, US-01; architecture 3.4, gap a).
 
 /** `left`: launch left the remembered folder alone, because it is empty or cannot be found. #468 adds a
- * third kind here, for a folder that is still being opened. */
-export type StartState = { kind: "plain" } | { kind: "left"; path: string };
+ * another kind here, for a folder that is still being opened. `checking`: `index_status` has not yet said which
+ * vault is open, and has not for `CHECKING_AFTER_MS`. */
+export type StartState = { kind: "plain" } | { kind: "checking" } | { kind: "left"; path: string };
+
+/** How long the column stays empty for the answer before the page says that it is waiting. */
+export const CHECKING_AFTER_MS = 1000;
+export const CHECKING = "Checking which vault is open…";
 
 export const STILL_EMPTY = "The folder is still empty or cannot be found.";
 

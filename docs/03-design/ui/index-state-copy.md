@@ -414,7 +414,7 @@ The control shows the mode the page paints. Forced Light or Dark comes from `dat
 
 ## The strip with no vault open (#479)
 
-Serves NFR-USE-02, FR-VLT-01, US-01. **Not built.** With no vault there is no index, so the index state's place holds nothing: no `Opening index…`, no other words, no `title` and no hidden description, and nothing of it is announced. This covers every screen of `screens/start-screen.md`, the moment before `index_status` has answered included, and a failed open. The words come back as soon as there is a vault to open.
+Serves NFR-USE-02, FR-VLT-01, US-01. With no vault there is no index, so the index state's place holds nothing: no `Opening index…`, no other words, no `title` and no hidden description, and nothing of it is announced. This covers every screen of `screens/start-screen.md`, the moment before `index_status` has answered included, and a failed open. The words come back as soon as there is a vault to open.
 
 | Stays, when it has something to say | Goes with the vault |
 |---|---|

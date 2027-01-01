@@ -3,11 +3,11 @@
   FR-VLT-01, NFR-USE-01, NFR-USE-02, US-01). It only renders and reports the two buttons.
 -->
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
-import { escapeUntrusted } from "@/refused/refusedText";
+import { ANNOUNCE_DELAY_MS, escapeUntrusted } from "@/refused/refusedText";
 
-import type { StartState } from "./startState";
+import { CHECKING, type StartState } from "./startState";
 
 const props = defineProps<{
   state: StartState;
@@ -19,22 +19,49 @@ const props = defineProps<{
 const emit = defineEmits<{ open: []; retry: [] }>();
 
 const retryButton = ref<HTMLButtonElement | null>(null);
+const openButton = ref<HTMLButtonElement | null>(null);
 
-/** Focus starts on *Try again*, unless the person is already somewhere else. */
-async function focusRetry(): Promise<void> {
+/** Filled after the live region is there, or it is not read. */
+const checkingSaid = ref("");
+let announceTimer: ReturnType<typeof setTimeout> | null = null;
+watch(
+  () => props.state.kind === "checking",
+  (waiting) => {
+    if (announceTimer) clearTimeout(announceTimer);
+    checkingSaid.value = "";
+    if (waiting) announceTimer = setTimeout(() => (checkingSaid.value = CHECKING), ANNOUNCE_DELAY_MS);
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  if (announceTimer) clearTimeout(announceTimer);
+});
+
+/** Focus starts on *Try again*, unless the person is already somewhere else. Only when the screen comes with
+ * it: one that takes the place of `checking` takes no focus. */
+onMounted(async () => {
   if (props.state.kind !== "left") return;
   await nextTick();
   if (document.activeElement === null || document.activeElement === document.body) retryButton.value?.focus();
-}
-onMounted(focusRetry);
-watch(() => props.state.kind, focusRetry);
+});
+
+// *Open vault…* is another element on the `left` screen: focus that was on it stays on it.
+watch(
+  () => props.state.kind,
+  async () => {
+    if (openButton.value === null || document.activeElement !== openButton.value) return;
+    await nextTick();
+    openButton.value?.focus();
+  },
+);
 </script>
 
 <template>
   <div class="no-vault" data-testid="no-vault">
-    <template v-if="state.kind === 'plain'">
-      <p>No vault open</p>
-      <button type="button" data-testid="no-vault-open" @click="emit('open')">Open vault…</button>
+    <template v-if="state.kind !== 'left'">
+      <p v-if="state.kind === 'plain'">No vault open</p>
+      <p v-else role="status" data-testid="vault-checking">{{ checkingSaid }}</p>
+      <button ref="openButton" type="button" data-testid="no-vault-open" @click="emit('open')">Open vault…</button>
     </template>
     <div v-else class="vault-left" data-testid="vault-left">
       <h2 id="vault-left-heading">Your last vault was not opened</h2>
@@ -53,7 +80,7 @@ watch(() => props.state.kind, focusRetry);
         >
           {{ checking ? "Checking…" : "Try again" }}
         </button>
-        <button type="button" data-testid="no-vault-open" @click="emit('open')">Open vault…</button>
+        <button ref="openButton" type="button" data-testid="no-vault-open" @click="emit('open')">Open vault…</button>
       </div>
       <p class="vault-left-said" role="status" data-testid="vault-left-said">{{ said }}</p>
       <p class="vault-left-advice">

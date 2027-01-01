@@ -45,7 +45,7 @@ import RefusedNames from "@/refused/RefusedNames.vue";
 import { notCounted } from "@/refused/unreadText";
 import { escapeUntrusted } from "@/refused/refusedText";
 import StartScreen from "@/start/StartScreen.vue";
-import { noteHadVault, readHadVault, STILL_EMPTY, type StartState } from "@/start/startState";
+import { CHECKING_AFTER_MS, noteHadVault, readHadVault, STILL_EMPTY, type StartState } from "@/start/startState";
 import PlainTextNote from "@/save/PlainTextNote.vue";
 import SaveFailureNotice from "@/save/SaveFailureNotice.vue";
 import {
@@ -1084,12 +1084,36 @@ watch(
   },
   { immediate: true, flush: "sync" },
 );
-/** This load may follow a reload over a vault that is open, which `BootInfo` does not name: nothing is shown
- * until `index_status` has answered. */
+/** This load may follow a reload over a vault that is open, which `BootInfo` does not name: until
+ * `index_status` has answered, no screen is said to be the right one. */
 const awaitingStatus = ref(!window.__SERAT_BOOT__?.vault && (hadVault.value || vaultLeft !== null));
+// A vault with its folder is the answer, whoever brought it; one dropped again leaves the plain screen.
+watch(
+  () => store.vaultRoot,
+  (root) => {
+    if (root !== null) awaitingStatus.value = false;
+  },
+  { flush: "sync" },
+);
+/** The answer has been awaited for longer than an empty column may stand. */
+const statusSlow = ref(false);
+let statusSlowTimer: ReturnType<typeof setTimeout> | null = null;
+onMounted(() => {
+  if (awaitingStatus.value) statusSlowTimer = setTimeout(() => (statusSlow.value = true), CHECKING_AFTER_MS);
+});
+onUnmounted(() => {
+  if (statusSlowTimer) clearTimeout(statusSlowTimer);
+});
 const startState = computed<StartState | null>(() => {
-  if (!noVault.value || awaitingStatus.value) return null;
+  if (!noVault.value) return null;
+  if (awaitingStatus.value) return statusSlow.value ? { kind: "checking" } : null;
   return vaultLeft && !hadVault.value ? { kind: "left", path: vaultLeft } : { kind: "plain" };
+});
+// A vault takes the place of `checking`: focus that was on the screen's button goes to the file tree.
+watch(startState, (now, before) => {
+  if (before?.kind !== "checking" || now !== null) return;
+  if (!document.querySelector('[data-testid="no-vault"]')?.contains(document.activeElement)) return;
+  void nextTick(focusAfterRefused);
 });
 const checkingLast = ref(false);
 const lastVaultSaid = ref("");
@@ -1141,6 +1165,7 @@ function resetForNewVault(): void {
 
 /** The one adopt path, shared by `vault://opened` and `choose_vault`'s own answer (either may arrive first). */
 function adoptOpened(opened: VaultOpened): void {
+  openedSeen = true; // also from an answer: an `index_status` asked earlier may still name the vault before
   if (opened.vault_id && opened.vault_id !== store.vaultId) {
     resetForNewVault();
     closingAsked = false;
@@ -1153,7 +1178,7 @@ function adoptOpened(opened: VaultOpened): void {
 
 // --- After a page reload (architecture §3.4; task #391) -------------------
 
-/** `vault://opened` has been seen on this page: what `index_status` says of the vault is then not used. */
+/** The page has been told of an opened vault, by `vault://opened` or by the answer that opened it: what `index_status` says of the vault is then not used. */
 let openedSeen = false;
 /** The page learnt from `index_status` that the vault open is not the one `BootInfo` named. */
 let bootOutdated = false;
@@ -1173,7 +1198,9 @@ async function askStatus(): Promise<void> {
       if (disposed) return;
       if (!openedSeen) {
         // An id always comes with its root; no vault has neither.
-        if (status.vault_id && status.root !== undefined && status.vault_id !== store.vaultId) {
+        // Also the id the page has without a folder, which an `index://status` event brought first.
+        const unknown = status.vault_id !== store.vaultId || store.vaultRoot === null;
+        if (status.vault_id && status.root !== undefined && unknown) {
           await adoptReloaded({ vault_id: status.vault_id, root: status.root, index: status.state });
         } else if (status.vault_id === "" && store.vaultId !== null) {
           bootOutdated = true;
@@ -1486,7 +1513,6 @@ onMounted(async () => {
   // The vault id's sources (architecture 3.4): BootInfo at launch (read synchronously above),
   // `vault://opened` for every later open, and `index_status` for a page that was reloaded after a switch.
   const openedSubscribed = onVaultOpened((opened) => {
-    openedSeen = true;
     adoptOpened(opened);
   })
     .then((unlisten) => {
@@ -1511,7 +1537,7 @@ onMounted(async () => {
   unlistenIndexStatus = await onIndexStatus((status) => {
     // An id this page does not know, and no `vault://opened` to explain it: asked again.
     if (!openedSeen && status.vault_id && status.vault_id !== store.vaultId && store.vaultId !== null) void askStatus();
-    else if (!openedSeen && status.vault_id && !store.vaultOpen) void askStatus();
+    else if (!openedSeen && status.vault_id && (!store.vaultOpen || store.vaultRoot === null)) void askStatus();
     store.adoptFromIndexStatus(status.vault_id);
     if (!store.statusBelongsHere(status.vault_id)) return; // another vault's, or "" between two vaults
     // The count of names the vault refused to list is one status fact (not a per-name error).
@@ -1847,7 +1873,7 @@ function onSaveOutcome(outcome: SaveOutcome): void {
          no live region (index-state-copy.md, "The strip when crowded"). aria-describedby is always set, so that
          the title is never read as the description (aria-description is ARIA 1.3 draft, WebKitGTK worst). -->
     <IndexUnavailable
-      :message="store.indexState?.kind === 'unavailable' ? store.indexState.message : null"
+      :message="!noVault && store.indexState?.kind === 'unavailable' ? store.indexState.message : null"
       :failed="store.indexTryFailed"
       :trying="store.indexTry && !store.indexTry.left ? store.indexTry.from : null"
       :timings="[store.paintLine, store.usableLine]"
@@ -1856,14 +1882,14 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     />
     <!-- In the index state's place while it is behind (#423): "index: ready" would read as all is well. -->
     <SearchBehind
-      :cause="store.behind"
+      :cause="noVault ? null : store.behind"
       :unsaved="failureLines.length > 0 || saveBlocked || switchRefused !== null"
       :state-text="store.indexStatusText"
       :timings="[store.paintLine, store.usableLine]"
       @focus-fallback="focusAfterRetry"
     />
     <span
-      v-if="store.indexState?.kind !== 'unavailable' && store.behind === null"
+      v-if="!noVault && store.indexState?.kind !== 'unavailable' && store.behind === null"
       class="index"
       :title="indexTitle"
       aria-describedby="index-state-detail"
@@ -1871,9 +1897,9 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       >{{ store.indexStatusText }}</span
     >
     <!-- hidden: still the description, and not read a second time when the page is read through. -->
-    <span id="index-state-detail" hidden>{{ indexDescription }}</span>
+    <span v-if="!noVault" id="index-state-detail" hidden>{{ indexDescription }}</span>
     <!-- #157: one quiet fact beside the Rebuilding text; no number in the text, the count is in the description. -->
-    <template v-if="store.indexCheckProblems !== null">
+    <template v-if="!noVault && store.indexCheckProblems !== null">
       <span
         class="index-check"
         :title="describeIndexCheckDetail(store.indexCheckProblems)"
@@ -1883,15 +1909,15 @@ function onSaveOutcome(outcome: SaveOutcome): void {
       >
       <span id="index-check-detail" class="sr-only">{{ describeIndexCheckDetail(store.indexCheckProblems) }}</span>
     </template>
-    <ExtractionNotice :status="store.extraction" @focus-fallback="focusAfterRefused" />
+    <ExtractionNotice :status="noVault ? null : store.extraction" @focus-fallback="focusAfterRefused" />
     <!-- One-shot snapshot on entering and on leaving the waiting state (index-state-copy.md: announced once). -->
-    <span class="sr-only" role="status" aria-live="polite" data-testid="index-live">{{ store.indexAnnouncement }}</span>
-    <span class="sr-only" role="status" aria-atomic="true" data-testid="behind-live">{{ store.behindSpeech.text }}</span>
+    <span class="sr-only" role="status" aria-live="polite" data-testid="index-live">{{ noVault ? "" : store.indexAnnouncement }}</span>
+    <span class="sr-only" role="status" aria-atomic="true" data-testid="behind-live">{{ noVault ? "" : store.behindSpeech.text }}</span>
     <span class="sr-only" role="status" aria-atomic="true" data-testid="theme-live">{{ themeAnnouncement }}</span>
     <RefusedNames
       ref="refusedRef"
-      :count="store.refusedNames"
-      :notes="store.unreadNotes"
+      :count="noVault ? null : store.refusedNames"
+      :notes="noVault ? null : store.unreadNotes"
       :search-off="store.indexState?.kind === 'unavailable'"
       :vault-id="store.vaultId"
       @open-note="openUnreadNote"
@@ -1900,16 +1926,16 @@ function onSaveOutcome(outcome: SaveOutcome): void {
     />
     <NotLocalFiles
       ref="notLocalRef"
-      :count="store.notLocal"
+      :count="noVault ? null : store.notLocal"
       @open="openListed"
       @focus-fallback="focusAfterRefused"
       @focus-document="focusWhatIsOpen"
     />
     <SettingsNotice :problems="settingsProblems" @focus-fallback="focusAfterRefused" />
     <!-- Gone while the pane shows something else (a viewer, or the online-only pane). -->
-    <PlainTextNote :shown="plainText.shown && !viewing && !hydration.pane" :opening="plainText.opening" />
-    <span v-if="updatedExternally" class="updated-externally" data-testid="updated-externally">Updated externally</span>
-    <span v-if="saveBlocked" class="save-blocked" data-testid="save-blocked">
+    <PlainTextNote :shown="!noVault && plainText.shown && !viewing && !hydration.pane" :opening="plainText.opening" />
+    <span v-if="!noVault && updatedExternally" class="updated-externally" data-testid="updated-externally">Updated externally</span>
+    <span v-if="!noVault && saveBlocked" class="save-blocked" data-testid="save-blocked">
       Not saved — file changed on disk
       <button type="button" class="blocked-compare strip-button" data-testid="blocked-compare" @click="editorRef?.compareWithDisk()">Compare</button>
     </span>

@@ -220,3 +220,181 @@ describe("after a reload", () => {
     expect(at(w, "vault-left").exists()).toBe(true);
   });
 });
+
+const CHECKING = "Checking which vault is open…";
+const tree = (w: VueWrapper) => w.get("#pane-tree").element;
+
+describe("index_status takes long", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    window.__SERAT_BOOT__ = { vault_left: LEFT, open: null, exit_after_ready: false } as never;
+  });
+  afterEach(() => vi.useRealTimers());
+
+  async function waiting(): Promise<{ w: VueWrapper; answer: (v: unknown) => void }> {
+    let answer!: (v: unknown) => void;
+    statusImpl = () => new Promise((r) => (answer = r));
+    const w = await load();
+    return { w, answer: (v) => answer(v) };
+  }
+  const pass = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    await flushPromises();
+  };
+
+  it("keeps the column empty for a second, then says so once, with Open vault… and no focus taken", async () => {
+    const { w } = await waiting();
+    await pass(900);
+    expect(at(w, "no-vault").exists()).toBe(false);
+    await pass(100);
+    const status = at(w, "vault-checking");
+    expect(status.attributes("role")).toBe("status");
+    expect(status.text()).toBe(""); // there before it is filled
+    await pass(100);
+    expect(status.text()).toBe(CHECKING);
+    expect(at(w, "no-vault").text()).not.toContain("No vault open");
+    expect(at(w, "no-vault").text()).not.toContain(LEFT);
+    expect(at(w, "no-vault-open").exists()).toBe(true);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("then the screen of the answer stands and takes no focus", async () => {
+    const { w, answer } = await waiting();
+    await pass(1100);
+    answer(NO_VAULT);
+    await pass(0);
+    expect(at(w, "vault-left").exists()).toBe(true);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("keeps focus on Open vault… when the screen of the answer has its own", async () => {
+    const { w, answer } = await waiting();
+    await pass(1100);
+    (at(w, "no-vault-open").element as HTMLElement).focus();
+    answer(NO_VAULT);
+    await pass(0);
+    expect(document.activeElement).toBe(at(w, "no-vault-open").element);
+  });
+
+  it("is replaced by the open vault of the answer, and focus on the button goes to the file tree", async () => {
+    const { w, answer } = await waiting();
+    await pass(1100);
+    (at(w, "no-vault-open").element as HTMLElement).focus();
+    answer({ vault_id: "A", root: LEFT, state: { kind: "opening" } });
+    await pass(50);
+    expect(at(w, "no-vault").exists()).toBe(false);
+    expect(tree(w).contains(document.activeElement)).toBe(true);
+  });
+
+  it("leaves focus that is elsewhere", async () => {
+    const { w, answer } = await waiting();
+    await pass(1100);
+    const theme = at(w, "theme-switch").element as HTMLElement;
+    theme.focus();
+    answer({ vault_id: "A", root: LEFT, state: { kind: "opening" } });
+    await pass(50);
+    expect(document.activeElement).toBe(theme);
+  });
+
+  it("never answers: Open vault… opens, and a late answer does not undo it", async () => {
+    for (const late of [NO_VAULT, { vault_id: "old", root: "/old", state: { kind: "opening" } }]) {
+      window.sessionStorage.clear();
+      chooseImpl = () => Promise.resolve({ ...OPENED, root: "/other", vault_id: "B" }); // no event yet
+      const { w, answer } = await waiting();
+      await pass(1100);
+      (at(w, "no-vault-open").element as HTMLElement).focus();
+      await press(w, "no-vault-open");
+      await pass(50);
+      expect(at(w, "no-vault").exists()).toBe(false);
+      expect(tree(w).contains(document.activeElement)).toBe(true);
+      answer(late);
+      await pass(50);
+      expect(at(w, "no-vault").exists()).toBe(false);
+      expect(w.get("header").text()).toContain("/other");
+      unload();
+    }
+  });
+
+  it("never answers and the dialog is cancelled: the screen stays", async () => {
+    const { w } = await waiting();
+    await pass(1100);
+    await press(w, "no-vault-open");
+    await pass(100);
+    expect(at(w, "vault-checking").text()).toBe(CHECKING);
+  });
+
+  it("never answers and the picked vault fails after it was announced: the plain screen", async () => {
+    chooseImpl = () => {
+      handlers.get("vault://opened")!({ payload: OPENED });
+      return Promise.reject({ kind: "vault_not_found", path: LEFT });
+    };
+    const { w } = await waiting();
+    await pass(1100);
+    await press(w, "no-vault-open");
+    await pass(100);
+    expect(at(w, "no-vault").text()).toContain("No vault open");
+    expect(at(w, "vault-checking").exists()).toBe(false);
+  });
+});
+
+// After a reload an event may arrive before the answer, and it names the vault but not its folder.
+it("adopts the vault of the answer when an index://status event came first", async () => {
+  let answer!: (v: unknown) => void;
+  statusImpl = () => new Promise((r) => (answer = r));
+  const w = await load();
+  handlers.get("index://status")!({ payload: { vault_id: "A", state: { kind: "opening" } } });
+  await flushPromises();
+  answer({ vault_id: "A", root: LEFT, state: { kind: "opening" } });
+  await flushPromises();
+  expect(at(w, "no-vault").exists()).toBe(false);
+  expect(w.get("header").text()).toContain(LEFT);
+});
+
+// #479 (index-state-copy.md, "The strip with no vault open").
+describe("the strip with no vault open", () => {
+  const INDEX_SAYS = /Opening index|Search is|index:/;
+
+  it.each([
+    ["the plain screen", {}],
+    ["the last vault left", { vault_left: LEFT }],
+  ])("has no index state on %s, and keeps the theme control", async (_, boot) => {
+    window.__SERAT_BOOT__ = { ...boot, open: null, exit_after_ready: false } as never;
+    const w = await load();
+    const strip = w.get("footer");
+    expect(at(w, "index-state").exists()).toBe(false);
+    expect(strip.find("#index-state-detail").exists()).toBe(false);
+    expect(strip.text()).not.toMatch(INDEX_SAYS);
+    expect(strip.html()).not.toContain("Opening index");
+    expect(at(w, "theme-switch").exists()).toBe(true);
+  });
+
+  it("has it again with a vault", async () => {
+    lastImpl = () => Promise.resolve(OPENED);
+    const w = await load();
+    await press(w, "vault-left-retry");
+    expect(at(w, "index-state").text()).toBe("Opening index…");
+  });
+
+  it("drops what belonged to the vault when an open fails", async () => {
+    window.__SERAT_BOOT__ = { vault: "/a", vault_id: "A", open: null, exit_after_ready: false } as never;
+    statusImpl = () =>
+      Promise.resolve({ vault_id: "A", root: "/a", state: { kind: "unavailable", message: "m", path: "p" }, refused_names: 2, not_local: 3 });
+    chooseImpl = () => {
+      handlers.get("vault://opened")!({ payload: { ...OPENED, vault_id: "B" } });
+      return Promise.reject({ kind: "vault_not_found", path: LEFT });
+    };
+    const w = await load();
+    expect(at(w, "index-off-toggle").exists()).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    await flushPromises();
+    await w.get('[data-testid="command-palette"] input').setValue("Open vault");
+    await w.get('[data-testid="command-palette"] input').trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    const strip = w.get("footer");
+    expect(at(w, "index-off-toggle").exists()).toBe(false);
+    expect(at(w, "index-state").exists()).toBe(false);
+    expect(strip.text()).not.toMatch(/names? not shown|online only|Opening index|Search is/);
+    expect(strip.text()).toContain("could not open the vault");
+    expect(at(w, "index-live").text()).toBe("");
+  });
+});
