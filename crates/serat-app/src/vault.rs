@@ -465,9 +465,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[derive(Default)]
     struct Rewatched(std::sync::atomic::AtomicUsize);
 
+    #[cfg(unix)]
     impl Live for Rewatched {
         fn path_changed(&self, _path: &VaultPath) {}
         fn rescan_required(&self) {}

@@ -1227,7 +1227,8 @@ fn an_old_number_accepts_nothing() {
 /// A swap between the look for the notes and the acceptance.
 #[test]
 fn a_folder_swapped_while_it_is_accepted_is_left_alone() {
-    let swap: Arc<Mutex<Option<Box<dyn Fn() + Send>>>> = Arc::default();
+    type Swap = Option<Box<dyn Fn() + Send>>;
+    let swap: Arc<Mutex<Swap>> = Arc::default();
     let hook = Arc::clone(&swap);
     let open = Open::new(
         "accept-swap",

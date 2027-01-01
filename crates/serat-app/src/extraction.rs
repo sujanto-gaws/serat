@@ -419,15 +419,14 @@ fn clean_up_when_idle(gate: &IdleGate, extractor: &Extractor) {
     }
 }
 
-#[cfg(test)]
+// Windows refuses the rename this module's test makes.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use serat_core::{AssetExtractor, VaultPath};
 
     /// Task #399, rule 1: the cache makes no folder in an empty one that stands where a
-    /// vault with one proof was. The plain check would say yes there. (Windows refuses
-    /// the rename.)
-    #[cfg(unix)]
+    /// vault with one proof was. The plain check would say yes there.
     #[test]
     fn the_cache_makes_nothing_in_an_empty_folder_in_the_vaults_place() {
         let base = crate::test_temp_dir().join(format!("serat-cache-asks-{}", std::process::id()));

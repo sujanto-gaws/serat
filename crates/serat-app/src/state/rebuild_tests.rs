@@ -398,3 +398,147 @@ fn stopping_extraction_aside_does_not_wait_for_a_start() {
     waited.expect("it waited for the start");
     assert!(!parts.extraction.is_running(), "the stopped start ran on");
 }
+
+/// An open vault with two notes that has had its `.serat/`, whose folder watch never
+/// looks: only the rebuild can say anything of the folder.
+#[cfg(unix)]
+struct Unwatched {
+    state: AppState,
+    root: PathBuf,
+    away: PathBuf,
+    _base: crate::TestDir,
+}
+
+#[cfg(unix)]
+fn unwatched(name: &str, no_identity: bool) -> Unwatched {
+    let base = crate::test_temp_dir().join(format!("serat-rebuild-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (root, away) = (base.join("vault"), base.join("away"));
+    std::fs::create_dir_all(root.join(".serat")).expect("fixture");
+    for note in ["a.md", "b.md"] {
+        std::fs::write(root.join(note), "text\n").expect("fixture");
+    }
+    let base = crate::TestDir::new(base);
+    let hour = Duration::from_secs(3600);
+    let state = AppState::with_settings(
+        Arc::new(Startup::begin()),
+        Boot::default(),
+        Settings::default(),
+    )
+    .with_walk_gate(Duration::ZERO)
+    .with_open_hooks(super::OpenHooks {
+        no_identity,
+        folder_timing: Some((hour, hour)),
+        ..super::OpenHooks::default()
+    });
+    state.open_vault(args(&root)).expect("open");
+    wait_ready(&state);
+    // The notes are indexed after the first `Ready`.
+    let slot = state.rebuild_parts().expect("open").slot;
+    let indexed = || {
+        let slot = slot.lock().expect("slot");
+        slot.as_ref().and_then(|handle| handle.note_count().ok())
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while indexed() != Some(2) {
+        assert!(Instant::now() < deadline, "not indexed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Unwatched {
+        state,
+        root,
+        away,
+        _base: base,
+    }
+}
+
+#[cfg(unix)]
+fn rebuild(state: &AppState) -> Result<(), crate::ipc::IpcError> {
+    let parts = state.rebuild_parts().expect("open");
+    start(parts).join().expect("rebuild")
+}
+
+/// Nothing was removed: the state is `Ready`, and with the folder back the index has
+/// both notes.
+#[cfg(unix)]
+fn assert_kept(vault: &Unwatched) {
+    let now = vault.state.index_status().state;
+    assert!(matches!(now, IndexState::Ready { .. }), "{now:?}");
+    std::fs::rename(&vault.away, &vault.root).expect("move back");
+    let slot = vault.state.rebuild_parts().expect("open").slot;
+    let slot = slot.lock().expect("slot");
+    let handle = slot.as_ref().expect("the old handle");
+    assert_eq!(handle.note_count().expect("count"), 2);
+}
+
+/// #455: in a vault with one proof, the plain check would take the empty folder for the
+/// vault. (Windows refuses the renames in these tests.)
+#[cfg(unix)]
+#[test]
+fn a_rebuild_over_an_empty_folder_is_refused_with_one_proof() {
+    let vault = unwatched("one-proof", true);
+    std::fs::rename(&vault.root, &vault.away).expect("move away");
+    std::fs::create_dir(&vault.root).expect("the mount point");
+    rebuild(&vault.state).expect_err("refused");
+    assert!(
+        std::fs::read_dir(&vault.root)
+            .expect("dir")
+            .next()
+            .is_none()
+    );
+    std::fs::remove_dir(&vault.root).expect("the mount point goes");
+    assert_kept(&vault);
+}
+
+/// #455: a folder that cannot be looked at counts as a no: the old index is kept.
+#[cfg(unix)]
+#[test]
+fn a_rebuild_in_a_folder_that_cannot_be_looked_at_is_refused() {
+    let vault = unwatched("no-look", false);
+    std::fs::rename(&vault.root, &vault.away).expect("move away");
+    // A link to itself: every look ends in an error that is not "not found".
+    std::os::unix::fs::symlink(&vault.root, &vault.root).expect("loop");
+    rebuild(&vault.state).expect_err("refused");
+    std::fs::remove_file(&vault.root).expect("the loop goes");
+    assert_kept(&vault);
+}
+
+/// #455: the drive is back under another identity, with this session's token.
+#[cfg(unix)]
+#[test]
+fn a_rebuild_runs_where_the_token_is_and_the_identity_is_another() {
+    let vault = unwatched("token", false);
+    let token = || {
+        std::fs::read_dir(vault.root.join(".serat"))
+            .expect(".serat")
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("session-"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !token() {
+        assert!(Instant::now() < deadline, "no token");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::fs::rename(&vault.root, &vault.away).expect("move away");
+    copy(&vault.away, &vault.root);
+    std::fs::write(vault.root.join("c.md"), "text\n").expect("a third note");
+    rebuild(&vault.state).expect("rebuilt");
+    let now = vault.state.index_status().state;
+    assert!(
+        matches!(now, IndexState::Ready { note_count: 3 }),
+        "{now:?}"
+    );
+}
+
+#[cfg(unix)]
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir(to).expect("copy");
+    for entry in std::fs::read_dir(from).expect("copy").flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("copy").is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy");
+        }
+    }
+}
