@@ -240,9 +240,13 @@ function markDeleted(): void {
   notice.value = "This note was deleted on disk. Your text is kept; save to recreate it.";
 }
 
+/** How many deletions have been lifted, to know of a recreation that came during a call. */
+let lifts = 0;
+
 /** The file is there again: the buffer is an ordinary one, to be matched with it. */
 function liftDeletion(): void {
   if (!deleted.value) return;
+  lifts += 1;
   deleted.value = false;
   notice.value = null;
 }
@@ -372,6 +376,25 @@ function registrationHeld(b: EditorBuffer): boolean {
   return b.isStale || conflict.value !== null || deleted.value || frozen;
 }
 
+let registerTimer: ReturnType<typeof setTimeout> | null = null;
+let unmounted = false;
+
+function cancelRegisterRetry(): void {
+  if (registerTimer) clearTimeout(registerTimer);
+  registerTimer = null;
+}
+
+/** A registration that failed on I/O, or found no file, is tried again with no key pressed, on the pace of a failed
+ * save (#444). Nothing is asked during a vault switch; `thaw` registers when one is refused. */
+function retryRegistration(b: EditorBuffer): void {
+  cancelRegisterRetry();
+  if (unmounted) return;
+  registerTimer = setTimeout(() => {
+    registerTimer = null;
+    if (!frozen) void register(b);
+  }, AUTOSAVE_MAX_AGE_MS);
+}
+
 /** Tells serat-app this pane holds the note at its base, so that it emits `note://external-change` for it. Every
  * decision is taken after the last wait, in the same turn, so that nothing typed or saved meanwhile is missed. */
 async function register(b: EditorBuffer): Promise<void> {
@@ -380,6 +403,9 @@ async function register(b: EditorBuffer): Promise<void> {
   try {
     for (let calls = 0; calls < REGISTER_CALLS; calls += 1) {
       const sent = b.baseHash;
+      // What is known of the file when it is asked about: a later report or recreation outranks the answer.
+      const reported = deletions;
+      const lifted = lifts;
       let refusal: unknown = null;
       try {
         await props.ipc.noteOpened({ path: b.path, base_hash: sent });
@@ -391,20 +417,42 @@ async function register(b: EditorBuffer): Promise<void> {
       if (refusal === null) {
         if (b.baseHash === sent) {
           registered.add(b);
+          // Found again, with the very bytes of the base: the note is back.
+          if (deleted.value && deletions === reported) {
+            liftDeletion();
+            resumeAfterDiskMatches(b);
+          }
           return;
         }
         // serat-app counts the opens: released, then asked again with the base there is now.
         await props.ipc.noteClosed({ path: b.path, base_hash: sent }).catch(() => undefined);
         if (b !== buffer) return;
       }
+      const kind = errorKind(refusal);
+      if (kind === "io") {
+        retryRegistration(b);
+        return;
+      }
+      if (kind === "not_found") {
+        if (b.baseHash !== sent || lifts !== lifted) continue; // written meanwhile: ask again
+        // Deleted before it was watched, so that nothing else will say it: the path of a reported deletion.
+        if (!deleted.value) markDeleted();
+        retryRegistration(b); // so that its return is seen as well
+        return;
+      }
+      // Any other answer to a note held as deleted (online only by now, say): go on looking.
+      if (deleted.value && kind !== "stale_hash") retryRegistration(b);
+      // Back, with other bytes.
+      if (kind === "stale_hash" && deletions === reported) liftDeletion();
       if (registrationHeld(b)) return;
       if (b.baseHash !== sent) continue; // the editor's own save moved it
-      if (errorKind(refusal) !== "stale_hash") return;
+      if (kind !== "stale_hash") return;
       // The file changed after it was read.
       let file;
       try {
         file = await props.ipc.readFile({ path: b.path });
-      } catch {
+      } catch (error) {
+        if (errorKind(error) === "io" || errorKind(error) === "not_found") retryRegistration(b);
         return;
       }
       await b.settled();
@@ -1309,6 +1357,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
+  cancelRegisterRetry();
   unsubscribeRegistry();
   if (props.commands) for (const id of ownCommandIds) registry.unregister(id);
   unlistenIndexChanged?.();
