@@ -1287,7 +1287,7 @@ Two requirements meet on this path and pull in opposite directions. NFR-PRF-01 w
 
 The load-bearing property is in the first row: **nothing on the critical path is proportional to the size of the vault**. The main thread never opens the index — the index actor does, on its own thread (ADR-01) — and no IPC command blocks on it. The shell paints with whatever state the actor has published, which is why 400ms is achievable at 20,000 notes and still achievable at 50,000.
 
-**Which vault opens at launch (task #151, US-01).** `--vault` wins. With no `--vault`, and neither `--exit-after-ready` nor `--exit-after-walk` (a measurement opens only what it was told to), `setup` opens `settings.last_vault` if it still exists and is a directory; otherwise the window starts with no vault, silently and without an error, and the user opens one with `vault.open`. This is one `is_dir` on the main thread and nothing proportional to the vault, so the first row's property holds. `last_vault` is recorded on every successful open (never under a benchmark flag), so it follows the user's last choice and not only the last remembered note. `choose_vault` takes no argument: serat-app shows the native folder dialog on a blocking worker (`tauri-plugin-dialog`, called from Rust only; no `dialog:*` permission is granted to the webview), and a chosen folder runs the same switch as any open (validate it, flush and close the current vault, spawn the new one, under `opening`). It answers `Some(VaultOpened)`, `None` for a cancelled dialog, which changes nothing, or `IpcError`.
+**Which vault opens at launch (task #151, US-01).** `--vault` wins. With no `--vault`, and neither `--exit-after-ready` nor `--exit-after-walk` (a measurement opens only what it was told to), `setup` opens `settings.last_vault` if it still exists and is a directory (and, ruled 2027-01-01 and not built, if it is not empty: *When the vault folder goes away while the vault is open*, gap a); otherwise the window starts with no vault, silently and without an error, and the user opens one with `vault.open`. This is one `is_dir` on the main thread and nothing proportional to the vault, so the first row's property holds. `last_vault` is recorded on every successful open (never under a benchmark flag), so it follows the user's last choice and not only the last remembered note. `choose_vault` takes no argument: serat-app shows the native folder dialog on a blocking worker (`tauri-plugin-dialog`, called from Rust only; no `dialog:*` permission is granted to the webview), and a chosen folder runs the same switch as any open (validate it, flush and close the current vault, spawn the new one, under `opening`). It answers `Some(VaultOpened)`, `None` for a cancelled dialog, which changes nothing, or `IpcError`.
 
 Two ordering rules that are correctness, not optimisation:
 
@@ -1705,16 +1705,17 @@ The command returns after step 6. The rest is the ordinary sequence of an open: 
   - *Windows:* each of the files that is there can be opened with `share_mode(0)`, which Windows refuses while anyone has it open. The cause is a real handle without delete sharing, as in the test that comes with #388. The ordinary Windows job runs it.
 - **vue-frontend-dev** (`app/`), after the designer's change: the button and the palette command call `retry_index` with the store's vault id. The mark for the `still off` words is set at the press, because the first status can arrive before the reply, and is dropped if the call is rejected. Tests: the text, the selection and undo are the same after a try, with unsaved text too; a second press does no harm; `VaultNotFound` leaves the page as it is.
 
-##### When the vault folder goes away while the vault is open (ruled 2026-12-31, task #399, amended the same day and after review; the check in the write path is built, the rest is not)
+##### When the vault folder goes away while the vault is open (ruled 2026-12-31, task #399, amended the same day and after review; the check in writes, reads and walks is built, the rest is not)
 
 Serves FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02 and NFR-PRF-03; C-02, ADR-0001, ADR-0015, ADR-0016. The code was read at 3f5b0a8.
 
-**What is built, at 297444c (2027-01-01).** It comes in two cuts (7, below). Neither waits for the owner any more: the owner allowed work on the editor and on saving, except cell editing, before the week with P1 (`docs/01-planning/status-p2-structure.md`, decision 15).
+**What is built, at 9e9891f (2027-01-01).** It comes in two cuts (7, below). Neither waits for the owner any more: the owner allowed work on the editor and on saving, except cell editing, before the week with P1 (`docs/01-planning/status-p2-structure.md`, decision 15).
 
-- **Built, of the first cut:** in serat-vault the check, made twice by both write paths and by the writers of `.gitignore`, `prefs.json` and `history.json`; folders made only below the root; the token with its thread, its repeats and its removal. In serat-app the check around `create_folder`, and the token's thread started after the watcher. serat-index has no part in the first cut and was not changed.
-- **Not built, of the first cut:** the check in reads (`read`, `read_hydrating`, `diff_against_disk`), so a read in a folder that has gone still says "not found"; `VaultError::VaultFolder` and `IoCause`, so a refused save reaches the page as `Io` with the message and no cause; the page's words for it; a CI step for the test with a real mount, which is ignored until then.
+- **Built, of the first cut:** in serat-vault the check, made twice by both write paths and by the writers of `.gitignore`, `prefs.json` and `history.json`; folders made only below the root; the token with its thread, its repeats and its removal. In serat-app the check around `create_folder`, and the token's thread started after the watcher. The check in reads (`read`, `read_hydrating`, `diff_against_disk`) and `VaultError::VaultFolder`. serat-index has no part in the first cut and was not changed.
+- **Built, of the second cut:** the check at the end of every walk. A lost folder is an error there and not an empty listing.
+- **Not built, of the first cut:** `IoCause`, so a refused save reaches the page as `Io` with the message and no cause; the page's words for it. The test with a real mount has passed in its CI step on Ubuntu at 9e9891f.
 - **serat-app's part is being built** on `task/p2-399-vault-folder-app`. The front end's words come after it.
-- **The second cut is not built,** `accept_vault_folder` among it.
+- **The rest of the second cut is not built,** `accept_vault_folder` among it.
 
 **Measured** on Linux 6.18 with a small program around `notify` 8.2.0, SQLite 3.55 and mounts in a namespace of their own:
 
@@ -1749,18 +1750,45 @@ Serves FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02 and NFR-PRF-03; C-02, ADR-00
 | Has the identity from the opening | **yes,** always. This is the usual case and costs one stat |
 | Has another identity and holds this session's token | yes, and this identity counts from now on as well |
 | Has neither | no |
-| The vault has only one proof or none: the opening gave no identity, or an attempt to write the token failed in the right folder and none has succeeded since | yes: Serat cannot tell, so it asks only whether there is a folder |
+| The vault has only one proof or none: the opening gave no identity, or an attempt to write the token failed in the right folder and none has succeeded since | yes: Serat cannot tell, so it asks only whether there is a folder. **For "not found" and for a walk it looks once more:** *An absence needs a witness*, below |
 
 - **So a no needs a missing folder or two missing proofs,** apart from the first moments after the opening (below). A refused save strands the user's text, and in a healthy vault that is worse than the rare cases left open below. The token only ever adds a yes, and losing it changes nothing while the identity holds.
 - **When the check itself fails.** Only "not found" means that the folder or the token is not there. If looking for the folder, its identity or the token ends in any other error (permission, a dead network mount, a busy handle on Windows) and nothing else gave a yes, this one operation fails with `Io` and the system's message, without the cause. Nothing is remembered, and the next operation asks again.
 - **The opening's identity** is read twice. If the two differ or cannot be read, there is none, and no token is written either, because nothing could show that it went into the right folder.
+
+**An absence needs a witness (ruled 2027-01-01; not built).** The table's last row was ruled for saves. For reads it says too much. *Measured in review at 9e9891f:* with a token that could not be written and an empty folder in the vault's place, every read and stat answered `NotFound`, and a walk answered a good listing of 0 notes. The index would then drop every row, and a note that is not registered yet would be shown as deleted (ADR-0016 §3, *What a refusal means*).
+
+- **The rule.** Only in the case of that last row, and only before Serat says that something is not there, which is a `NotFound` or the end of a walk: **the folder must hold `.serat/`, as a real folder, if this vault has had one in this session.** If it does not, the answer is `VaultFolder` with `NotRecognised`.
+- **Why `.serat/`:** the index, its lock and the token's attempt put it there, so a vault whose index works has it, and an empty mount point has not. It costs one stat, in this case only.
+- **That the vault has had one** is remembered when the opening finds it, when an attempt at the token finds or makes it in the right folder, and when this look finds it. A vault that never had one, as on a drive that has always been read-only, keeps today's answer. It has no index, so no row can go, and nothing can be saved there. If the look ends in another error, the operation fails with `Io`.
+- **What is found is believed.** Bytes that were read and a listing with `.serat/` beside it pass as today, and **saves keep today's rule:** nothing that could succeed is refused. A save against a base finds no file in an empty folder, so it now answers `VaultFolder` and not `NotFound`. It is tried again by itself, and goes through when the drive is back.
+
+| What the user sees | For how long |
+|---|---|
+| *The drive is pulled and leaves an empty folder:* the tree and the search stay as they were, no note is shown as deleted, and the not-saved line says that the folder is not recognised. A **new** note still lands in the empty folder (below) | Until the drive is back. Its first identity counts at once |
+| *A healthy network share gets another identity:* nothing. `.serat/` is there, so reads, walks and deletions work as before | |
+| *The same, and somebody deletes `.serat/` too:* notes can be read and saved. Notes deleted elsewhere stay in the tree and the search, and a walk fails, so changes that the watch misses are not found | Until something puts `.serat/` back, or the vault is opened again |
+
+*Rejected: with one proof and another identity, every "not found" and every walk is `VaultFolder`* (the reviewer's proposal). It is right for the pulled drive. On a healthy share whose identity has changed, every walk would fail until the vault is opened again: notes deleted or added elsewhere would be missed for the whole session, and nothing would say so. It also does nothing for a vault whose opening gave no identity, because there is nothing to compare.
+
+*Also ruled: a walk asks at the place where a subfolder or an entry cannot be read,* and not only at its end. A folder that goes and is back before the end otherwise gives a good listing with notes missing. *Left open:* the folder is back between a failed read and the check (22 of 60,000 loads in review, with the folder moved every few ms). The retry of ADR-0016 §3 lifts such a deletion after 1.8 s, and the next comparison puts back a row.
+
+Tests, in serat-vault, each red without its rule. The token cannot be written in all but the last two:
+
+- An empty folder in the vault's place: `read`, `read_hydrating`, `diff_against_disk`, `stat` and `load` answer `VaultFolder`, and so do `walk`, `walk_dir` and both tree walks. A save against a base too. After the first folder is back, all succeed.
+- The healthy share: another identity (test hook) with `.serat/` there. A note really deleted is `NotFound`, a walk lists what is there, and a save, a new note and a new folder succeed.
+- The same with `.serat/` deleted: an existing note is read and saved; a missing one and a walk answer `VaultFolder`; with `.serat/` made again both answer as before.
+- A vault that never had `.serat/`, because its folder is read-only: a deleted note is `NotFound` and a walk ends well, also with another identity.
+- No identity at the opening, with and without `.serat/` at that moment: the walk of the opening ends well. Then the swap for an empty folder, with `.serat/` seen before: `VaultFolder`.
+- The usual vault, and one with both proofs: no look at `.serat/` and no more system calls than before.
+- In serat-index: a comparison over the empty folder removes no row.
 
 **What this leaves open:**
 
 - **Every save refused in a healthy vault** needs two things in one session: the folder gets another identity, and the token is gone (`.serat/` deleted) without there having been a save since that could write a new one. Serat then refuses, and says so. *Why not yes here as well:* an empty mount point looks exactly the same, and a new note would vanish under the drive when it returns. A folder that holds an old copy of the vault looks the same too, and there even ordinary saves would land out of sight and be answered as saved. A refusal is seen, and the text stays on the screen. The ways out are the first identity again, copying the text, and in the second cut *This is my vault*.
 - **A different drive with the same identity** counts as the vault, however long it is there. A save against a base still needs the exact old text. A new note would be written to that drive.
 - **The first moments after the opening,** until the first attempt to write the token has ended. Another identity is a no then, although only one proof was ever made. On a network share whose identity changes just then, after two equal reads, every save is refused until the first identity returns, which may be never. *Why this stays a no, also after a while:* a drive that goes in those moments leaves an empty mount point that looks the same, and accepting it later would put new notes out of sight for the rest of the session. The refusal is seen, and hardly anything has been typed by then. The way out is to copy the text and start Serat again.
-- **A vault that has only one of the proofs,** because `.serat/` cannot be written or a network share gives no steady identity. There the hazard of today stays: a new note can land in the empty mount point.
+- **A vault that has only one of the proofs,** because `.serat/` cannot be written or a network share gives no steady identity. There the hazard of today stays: a new note can land in the empty mount point. Until *An absence needs a witness* is built, a walk there is believed too, so the index drops its rows, and the next open's catch-up puts them back. After that it happens only where the mount point holds a `.serat/` of its own, from an earlier session that was opened on it.
 - **A copy of the vault made during the session,** `.serat/` included, holds the token and passes for the vault.
 - **A drive mounted inside the vault.** While it is away its notes count as deleted, and **a new note or folder made there goes into the empty mount point and is answered as saved.** It is hidden when the drive returns. The check knows only the vault's own folder.
 
@@ -1781,7 +1809,7 @@ Serves FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02 and NFR-PRF-03; C-02, ADR-00
 | The `.gitignore` offer (`append_gitignore_entry`) | The check before it reads, and again directly before the rename: in an empty folder a missing file looks the same twice. At a no: `Io`, nothing written, and the offer stays | First |
 | `.serat/prefs.json` (the declined offer) and `.serat/history.json` (the switcher) | The check before `.serat/` is created, and before the rename. At a no the declined offer answers `Io`, and the offer comes again. The history stays in memory and goes with the next write | First |
 | The token file | Rule 4 | First |
-| The index lock, a rebuild, and what the index writes | *Trying an unavailable index again*, its question before each attempt and under the lock, at an open and at a try. A rebuild while the index is in use (after the background check finds damage) does not ask; rule 3 keeps it from starting while the folder is lost | #394 (built); the rebuild in use: second |
+| The index lock, a rebuild, and what the index writes | *Trying an unavailable index again*, its question before each attempt and under the lock, at an open and at a try. A rebuild while the index is in use (after the background check finds damage) does not ask yet: *Two gaps*, after rule 3, has the rule. Rule 3 keeps it from starting while the folder is lost | #394 (built); the rebuild in use: #455 |
 | The extraction cache | The check before it creates a folder | Second |
 | P2: `write_field` and its copy in `.serat/prewrite/` (ADR-0008 Amendment 1) | As the two write paths above, for the copy and for the note | With C.1 |
 
@@ -1801,6 +1829,29 @@ There is no command that renames, moves or deletes a file of the user's, or stor
 - A drop that hangs is recorded in `DetachedWriters` like any other, and the next open waits for it.
 - No rebuild, check or `retry_index` starts while the folder is lost, and nothing creates `.serat/`. A press on *Try again* makes the check at once and answers `Io` (`the vault folder is not there`), which ends the button's waiting. It is a second error of `retry_index`, for this case only. The button can be pressed only until the status of rule 6 arrives, so there is nothing more to it.
 - The vault stays open: vault id, editor, text, undo and tree. The tree keeps its last listing.
+
+**Two gaps that the check at the end of a walk does not close (ruled 2027-01-01, tasks #399 and #455).** Neither loses a note that the vault holds (C-02). Read in the code at 9e9891f, not run.
+
+*a) The vault is opened while its drive is away, on the empty mount point.* **Accepted for the index, and one thing is added at launch.**
+
+- **The index loses nothing.** It was feared that the catch-up drops every row. It cannot: the index lies in the vault's own `.serat/`, so it is away with the drive, and Serat makes a new, empty one in the mount point. When the drive comes, its identity is not the one from the opening, so walks, reads and writes there are refused. Rows can go only in a vault with one proof or none (rule 1, *An absence needs a witness*).
+- **What does happen:** the user sees an empty vault. A new note goes into the mount point and is out of sight once the drive is there. **Serat cannot know better:** an empty folder is a good new vault (FR-VLT-01), and nothing that could tell lies in it. When the user picks the folder, that stands.
+- **At launch nobody picks it,** and there Serat can know: a folder that it had open before holds at least `.serat/`. **So `launch_last_vault` opens the remembered folder only if it has an entry in it.** An empty one, or one that cannot be listed, counts like a missing one: the window starts with no vault, `last_vault` is unchanged, and nothing is written. That is one look at the first entry, not a listing. *The price:* a vault that is truly empty and has no `.serat/` needs one click. *Not caught:* a mount point that an earlier session opened, because it has a `.serat/` of its own. `--vault` is not affected.
+- This is a small task of its own for serat-app and not part of #455. Nothing waits for it.
+
+*b) A rebuild removes the old index before it walks.* **The order stays and is accepted. #455 closes what is wrong around it.**
+
+- **What a loss at that moment costs:** the walk fails, the index is `Unavailable`, and the half-built file is rebuilt at the next open or try. That is one more rebuild after the folder's return.
+- **Why not walk first:** the walk is the short part. The folder can as well go while the notes are read, and the old index is gone by then too. *Rejected: building a second index beside the old one and changing them at the end.* It would close the gap, but it needs the space twice and a change of files that Windows refuses while one is open, and it keeps an index that is mostly being rebuilt because it is damaged or of another version.
+
+**#455, for every rebuild of an index in use,** whether the user asked for it or damage started it (#423):
+
+1. **It asks whether the folder is the vault's** (rule 1's check, the token included) after the readers have gone and before the writer is stopped. At a no nothing is removed: `RebuildFailed` carries the old handle back (`kept`), as for a file in use, and serat-app needs no new path, `damage_kept` included. The error's message is that of rule 1. What remains is the time in which the writer stops, usually short.
+2. **A read that answers `VaultFolder` ends the build with an error.** Today it is counted as one skipped file. So if the folder goes while the notes are read, every later note is skipped, and the index is then marked ready without them, until the next comparison. This holds for a rebuild at an open too.
+
+Tests, each red without its rule: a rebuild by the user and one for damage, with the folder replaced by an empty one: refused, the old index still answers a search, the folder in its place stays empty. The same swap after the tenth note is read, at an open and in use: `Unavailable` and not `Ready`; with the folder back, a try ends `Ready` with every note. A rebuild with the identity changed and the token there: it runs. One unreadable note in a folder that is there: still skipped or named, as today.
+
+Briefs: **rust-core-dev** (`crates/serat-index`): `rebuild_in_place` gets the question as `confirm`, as `OpenAsks` has it, and `index_one` tells the two errors apart. **tauri-app-dev:** `rebuild_open_index` passes `Vault::check_folder`, and the swap tests.
 
 **4. The return.** While the folder is lost the same thread looks once a second and makes the check of rule 1. **The identity from the opening is enough; the token recognises a vault that returns with another one.**
 
@@ -1884,7 +1935,7 @@ The folder's words take the place of `Search is off; your notes are not affected
 | Rules | 1 without the walks, the token of 4, and what 5 needs of them | 1 for the walks, 2, 3, the return of 4, the last two rows of 5, 6 |
 | Needs | **Not #394, #374 or #390** | The first cut, and #394 |
 | Editor | No change is needed for safety. With the page's part of the save path (`app/src/save`), the line says `not saved: the vault folder is not there`, or `is not recognised` | The parts named below |
-| Leaves open | What rule 1 names. A dead watch after the return. A rebuild or a rescan of a lost folder can drop rows from the index; the next open's catch-up puts them back. An open and a try make no index in a folder known to be another one (#394, built), but a rebuild while the index is in use does not ask. No words of its own for the user, and no *This is my vault* | What this section calls not covered |
+| Leaves open | What rule 1 names. A dead watch after the return. A rebuild of a lost folder can leave an index without some notes (#455). An open and a try make no index in a folder known to be another one (#394, built), but a rebuild while the index is in use does not ask. No words of its own for the user, and no *This is my vault* | What this section calls not covered |
 
 In the second cut:
 
@@ -1908,7 +1959,7 @@ Each of (1) to (6) must fail without its rule. For (1) that is the test that the
 
 **Briefs for task #399.**
 
-*First cut, rust-core-dev; reviewed as a change to the write path. Built, but for the reads and the CI step with `sudo`:*
+*First cut, rust-core-dev; reviewed as a change to the write path. Built at 9e9891f, but for `IoCause`:*
 
 - `crates/serat-vault/src/lib.rs` and `identity.rs`: the check; both write functions with it twice; the reads named in rule 1; `NotFound` in one place; folders created below the root only. The token of rule 4, with its attempts and the removal. `gitignore.rs`: the check twice in `replace_guarded`, and before `update_serat_file` creates `.serat/`.
 - `crates/serat-app` (`folder.rs`, the vault thread): the check around `create_folder`, the token's thread, started after `WatcherRegistered`, woken by a save, and its removal at the close. serat-index is not touched.
@@ -1919,12 +1970,12 @@ Each of (1) to (6) must fail without its rule. For (1) that is the test that the
 - Two stats a save and the same fsyncs as before. Each check taken out turns a test red.
 - prf03 and prf01 before and after, on Linux and Windows, in the PR.
 
-- *Not built at 297444c:* `contracts/ipc.rs`, `crates/serat-core` and `crates/serat-app/src/error.rs`: `IoCause`, `VaultError::VaultFolder` and its mapping, and the generated types. Tests: this error is an `io` with the cause; a full disk is an `io` without one; the field is absent on the wire when empty.
+- *Built at 9e9891f:* `VaultError::VaultFolder` in `crates/serat-core`, mapped to `Io` with its message in `crates/serat-app/src/error.rs`. *Not built:* `IoCause` in `contracts/ipc.rs`, its place in that mapping, and the generated types. Tests: this error is an `io` with the cause; a full disk is an `io` without one; the field is absent on the wire when empty.
 - *Not built:* **vue-frontend-dev,** after that: the reason from the cause, with no `System message:` line. Tests: with the cause, without it, and the save is repeated in both cases.
 
 *Second cut, not built; #394, which it needed, is:*
 
-- **rust-core-dev:** the check at the end of both walks, and in the extraction cache before it creates a folder. Tests 4 and 8, and the cache part of 1.
+- **rust-core-dev:** the check at the end of both walks (built at 9e9891f) and where a part of one fails, *An absence needs a witness* (rule 1), and in the extraction cache before it creates a folder. Tests 4 and 8, and the cache part of 1.
 - **tauri-app-dev** (`crates/serat-app`, `contracts/ipc.rs`), after that: the checking thread, which never writes the token itself, the order of rule 3, the return, the check in the file tree, the older version of rule 5, `retry_index` meanwhile, `accept_vault_folder` with its access rule, the field. Close, switch and window close end the thread without waiting for a check that hangs. Tests 2, 3, 5, 6, 7 and 9; an older version after a return, with and without unsaved text; `accept_vault_folder` on an empty folder (refused), with no note open, and with only a deleted one (refused with the cause `no_note_to_check`), when the disk answers with an error (`Io` without it), with a note only the page knows of (that note is looked for), with an old `seen` and after the return (`false`, nothing done), on a copy (saved), and on a folder where the open note has other text, in the same place and in another place, with and without unsaved text (always a conflict; after *Keep mine* or *Take theirs* a later change from outside is merged again).
 - **test-engineer:** tests 10 to 12 and the list by hand.
 - **frontend-designer:** done, in `ui/index-state-copy.md`. Then **vue-frontend-dev:** strip and panes. The editor's part is held.
@@ -2870,7 +2921,7 @@ A path in the Where column marked *(planned)* names a repo-ready file **that is 
 | Creating a note or folder: a note through `write_file` with `base_hash: None` (the only use ADR-0016 leaves it), a name unique in its folder chosen by the front end (a clash is `StaleHash`, never an overwrite); a folder through `create_folder` (one directory, parent must exist, idempotent, T-07's `VaultPath` boundary, ignored directories refused); both appear in the tree through ADR-0015's live `Upsert`, with no rebuild or rescan | ADR-0016 §2, ADR-0015 §2, contracts/ipc.rs (`write_file`, `create_folder`), threat-model.md T-07 | FR-VLT-11, C-01, NFR-CMP-01 |
 | Extraction state in `IndexStatus.extraction` (additive; `on`, `off` or `unavailable` with a reason) and the queue's start, stop and cache clean-up (task #294) | §7.5, `contracts/ipc.rs` `ExtractionStatus`, `ui/index-state-copy.md` | FR-BIN-07, FR-BIN-10, NFR-PRF-09, NFR-REL-03, NFR-USE-03 |
 | Trying an unavailable index again without reopening the vault: command `retry_index`, the strip's button and the palette command (task #394; built, except the query block's words and its new run when the state or the reason for `Opening` changes, which wait for the owner) | §3.4 *Trying an unavailable index again*, ADR-0001, ADR-0012, ADR-0015 §2, `ui/index-state-copy.md` | FR-VLT-04, NFR-REL-01, NFR-REL-02, NFR-USE-02 |
-| The vault folder goes away while the vault is open: no "not found" and no write unless the folder is the vault's, a check once a second, the index closed, the return recognised by the folder's identity or a token (task #399; the check before a write and the token are built, the rest is not) | §3.4 *When the vault folder goes away while the vault is open*, ADR-0001, ADR-0015, ADR-0016 §2 | FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02, NFR-PRF-03 |
+| The vault folder goes away while the vault is open: no "not found" and no write unless the folder is the vault's, a check once a second, the index closed, the return recognised by the folder's identity or a token (task #399; the check in writes, reads and walks and the token are built, the rest is not) | §3.4 *When the vault folder goes away while the vault is open*, ADR-0001, ADR-0015, ADR-0016 §2 | FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02, NFR-PRF-03 |
 | Cold-start path and phase budgets       | §3.4                       | NFR-PRF-01, FR-VLT-01                                                         |
 | Which vault an event belongs to: `BootInfo::vault_id` at launch, event `vault://opened` before any other event for a later open (task #79) | §3.4 *Which vault an event belongs to*, contracts/ipc.rs (`BootInfo`, `VAULT_OPENED_EVENT`), ADR-0012, ADR-0015, ADR-0016 | FR-VLT-01, FR-VLT-04, FR-VLT-05, NFR-REL-01 |
 | Search over text extracted from binaries: a locator on the hit, one ranked list, and what opening a hit does (built in serat-index and serat-app, #363; the front end is #364) | §4.5 *Ruling (task #363)*, contracts/ipc.rs `HitLocation`, `Locator` | FR-NAV-08, FR-BIN-05, FR-BIN-06, FR-BIN-19, US-05, US-20 |
