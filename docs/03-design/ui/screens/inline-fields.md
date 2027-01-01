@@ -55,6 +55,14 @@ The weight change does not reflow: JetBrains Mono has the same advance width at 
 
 Contrast (both themes, `theme-matrix.md`): `text-primary` and `text-secondary` pass 4.5:1 on every editor ground including `selection`; `accent-error` as an underline is over 3:1 on `surface` and `surface-sunken` (6.08 and 4.94 light, 7.78 and 8.40 dark).
 
+### In a drawn table or callout (FR-EDT-02, FR-STR-04, NFR-PRF-02)
+
+**Not built, and it may come later:** it does not hold up #366. A key in a widget is readable as written, and `type-warnings.md` still lists every fault of the note.
+
+A field that live preview draws inside a table or callout gets the **quiet look only**, whatever the type says: `key::` in mono, weight 400, `text-secondary`, and the brackets of a bracketed field as `serat-marker`. The value is as the text around it. No bold key, no underline, no `title`, no pointer and no hover: a dotted underline would read as a link there, and nothing here answers a click but as the rest of the widget does. The full marks appear when the caret brings the source back.
+
+The look needs no type and no registry, so a widget is never drawn again because one arrived. It is found while the widget is drawn, by the grammar above, in the text that is drawn; nothing is done on a keystroke elsewhere. In a table cell only the bracketed form is a field.
+
 ### Two faults in the shipped editor that this work removes
 
 1. Lezer reads `[due:: 2026-01-09]` as a link (checked against `@lezer/markdown` on 2026-12-31: `Paragraph(Link(LinkMark,LinkMark))`), so live preview hides the brackets and styles the text as a link. A bracketed field must not parse as a link. A real Markdown link or wikilink still does.
