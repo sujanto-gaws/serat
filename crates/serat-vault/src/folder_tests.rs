@@ -1394,3 +1394,41 @@ fn a_token_attempt_that_began_before_an_acceptance_counts_for_nothing() {
     assert!(f.tokens(&f.root).is_empty());
     drop(keeper);
 }
+
+/// Opened without an identity the token's thread only waits; once the user accepts a
+/// folder that gives one, the wake writes the token.
+#[test]
+fn a_vault_without_an_identity_gets_its_token_after_an_acceptance() {
+    let mut f = Fixture::new();
+    f.vault.identity = None;
+    fs::create_dir(f.root.join(".serat")).expect("fixture");
+    let old = f
+        .root
+        .join(".serat/session-00000000000000000000000000000000");
+    let file = fs::File::create(&old).expect("an old token");
+    file.set_modified(SystemTime::now() - Duration::from_secs(40 * 24 * 60 * 60))
+        .expect("aged");
+    let (keeper, steps) = keep(&f, |_| {});
+    idle(&steps);
+    f.save("top.md").expect("save");
+    keeper.wake();
+    idle(&steps);
+    assert_eq!(
+        f.tokens(&f.root).len(),
+        1,
+        "written, or the old one removed"
+    );
+    assert!(old.is_file());
+
+    fs::remove_file(&old).expect("gone");
+    let seen = crate::FileIdentity::look(&f.root).ok();
+    f.vault.accept_folder(seen).expect("accepted");
+    keeper.wake();
+    idle(&steps);
+    assert_eq!(f.tokens(&f.root).len(), 1, "the token");
+    // Recognised by it under another identity, as a drive that returns may be.
+    drop(keeper);
+    let away = another_identity(&f, true);
+    f.vault.check_folder("").expect("by the token");
+    f.back(&away);
+}

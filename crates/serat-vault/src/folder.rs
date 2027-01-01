@@ -563,20 +563,23 @@ impl Vault {
         };
         let stop = Arc::clone(&keeper.stop);
         let vault = self.clone();
-        // Without an identity there is nothing a token could be checked against.
-        let thread = self.opening().is_some().then(|| {
-            std::thread::Builder::new()
-                .name("serat-folder-token".to_owned())
-                .spawn(move || vault.keep_token(&stop, retry_after, &hook))
-        });
-        keeper.thread = thread.and_then(Result::ok);
+        // In every vault: one opened without an identity can be given one when the
+        // user accepts a folder, and then wants its token.
+        let thread = std::thread::Builder::new()
+            .name("serat-folder-token".to_owned())
+            .spawn(move || vault.keep_token(&stop, retry_after, &hook));
+        keeper.thread = thread.ok();
         keeper
     }
 
     fn keep_token(&self, stop: &Stop, retry_after: Duration, hook: &dyn Fn(Step)) {
         let mut last = Instant::now();
+        // While no identity counts an attempt writes nothing, and nothing is cleaned
+        // up either: there is nothing a token could be checked against.
         self.attempt_token(stop, hook);
-        self.remove_stale_tokens();
+        if self.opening().is_some() {
+            self.remove_stale_tokens();
+        }
         hook(Step::Waiting);
         loop {
             let mut state = self.proofs.lock();
