@@ -22,3 +22,35 @@ Serves: FR-VLT-01, NFR-USE-02, US-01 (tasks #151, #464). Design basis: architect
 - **After any vault has been open in this window,** the screen is the plain one again, also after a reload: the page notes in `sessionStorage` that it has had a vault and then ignores `vault_left`. If the storage cannot be used, it goes by this load alone.
 
 **What serat-app has to say.** One field, `BootInfo.vault_left: Option<String>`: the remembered path that launch did not open for this reason, absent otherwise. It does not say whether the folder is empty or gone, since the words and the advice are the same. A folder that answers with an error is not left: it is opened, and its index state explains it. The page cannot send a path (ADR-0012), so `Try again` needs one command with no arguments, `open_last_vault() -> Option<VaultOpened>`: launch's own check and then the open, `None` if the folder is still empty or cannot be found, and also once any vault has been opened, since it never switches.
+
+## The last vault is still being opened (#468)
+
+Serves: NFR-PRF-01, NFR-USE-02, FR-VLT-01, US-01; ADR-0014. **Not built.** When the remembered folder does not answer at once, the window appears without it. Nobody knows whether it will answer.
+
+**No flash.** For the first second after the window appears the editor column is empty: not `No vault open`, not this screen. Most vaults that are only slow arrive within it. `Open vault…` is in the palette meanwhile. After a second, if there is still no answer, the screen of #464 stands, with these words:
+
+| Order | Words |
+|---|---|
+| 1 | `Opening your last vault…` |
+| 2 | its full path |
+| 3 | `The folder has not answered yet. If it is on a drive or a network share, check that it is connected.` |
+| 4 | `Opening…` (in the place of `Try again`, `aria-disabled`), `Open vault…` |
+| 5 | `You can open another vault in the meantime. This one then stays closed.` |
+
+- There is no spinner, no progress bar, no timeout and no giving up. The window closes as usual.
+- The screen takes no focus. It is announced once, by its heading and path (`role="status"`, present and empty before).
+- **`Open vault…`** works as on the other screens. Cancelling the dialog, or a pick that fails to open, leaves this screen as it was. **A folder the person picked is the vault that ends up open**, whichever answers first; the late one is dropped without a word.
+
+**When it answers.** *Untouched* means that since the window appeared the person has typed nothing, pressed nothing and run no command.
+
+| Outcome | What happens |
+|---|---|
+| It opens, and the person is untouched | As an ordinary launch: the tree, then the last note, with focus where a launch puts it |
+| It opens otherwise | The tree and the note appear, and focus is not moved: an open palette, panel or dialog stays as it is. Focus that was on a button of this screen goes to the file tree, never into the note, so that a second `Enter` writes nothing |
+| It is empty or cannot be found | The screen becomes that of *The last vault was not opened* |
+| It fails to open in another way | The same screen, with item 3 `Serat could not open this folder.` and without item 5; the failure is also reported as any failed open is |
+| Another vault was opened meanwhile | Nothing |
+
+**Nothing moves under the pointer.** The two screens have the same items in the same places: `Opening…` turns into `Try again`, and `Open vault…` does not move. Item 3 keeps the height of the longer text at the width there is. The change is announced once by the new heading, and takes no focus, also when nothing had it: only a screen that is there at launch starts on `Try again`.
+
+**What the page has to be told,** whatever the command is called: at load, that a folder is being opened, and its path; and later one outcome of four: opened (with the note to open), left, failed, or overtaken by another vault. A reload asks again and gets the same answer. Once any vault has been open in the window, none of this is shown, as for `vault_left`.
