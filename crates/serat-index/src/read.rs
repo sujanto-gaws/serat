@@ -1009,6 +1009,7 @@ impl Reader {
         }
         let json = serde_json::to_string(folded).map_err(|e| IndexError::Sqlite {
             message: format!("R6 targets: {e}"),
+            code: None,
         })?;
         let mut stmt = self.conn.prepare_cached(R6).map_err(sqlite)?;
         let mut rows = stmt
@@ -1089,6 +1090,7 @@ impl Reader {
             let keys: Vec<Option<String>> =
                 serde_json::from_str(&keys).map_err(|e| IndexError::Sqlite {
                     message: format!("R2 frontmatter_keys aggregate: {e}"),
+                    code: None,
                 })?;
             let keys: Vec<String> = keys.into_iter().flatten().collect();
             out.push(Backlink {

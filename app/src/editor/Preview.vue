@@ -23,8 +23,9 @@ import type { EmbedHost } from "@/hydrate/onlineEmbed";
 /** What split preview needs to stand a placeholder where an online-only embed is (FR-VLT-12). */
 export interface PreviewEmbeds {
   host: EmbedHost;
-  /** Vault path of an embed target as written, or null. */
-  resolve(target: string): Promise<string | null>;
+  /** Vault path of an embed target as written; null where the vault has no such file; undefined where that is not
+   * known yet (no answer, or one from before the index was ready). */
+  resolve(target: string): Promise<string | null | undefined>;
 }
 </script>
 
@@ -35,10 +36,12 @@ import type { Text } from "@codemirror/state";
 import { onBeforeUnmount, ref, watch } from "vue";
 
 import { addressTooltip, readAddress } from "@/editor/address";
+import { isImageTarget } from "@/editor/assetUrl";
+import { readLink } from "@/editor/linkText";
 import { clickFollowed, describeLink, keyboardFocus, type FollowHost } from "@/editor/follow";
 import { chunkMarkdownSource, renderMarkdownToFragment } from "@/editor/preview";
 import { plainHeadingText } from "@/overlays/headingTarget";
-import { mountEmbed, probeEmbed, type MountedEmbed } from "@/hydrate/onlineEmbed";
+import { imageNotLoaded, mountEmbed, probeEmbed, type MountedEmbed } from "@/hydrate/onlineEmbed";
 
 const props = defineProps<{
   /**
@@ -51,6 +54,8 @@ const props = defineProps<{
   /** ms after the last change before a re-render starts (§9.3: 150ms). */
   debounceMs?: number;
   embeds?: PreviewEmbeds;
+  /** Counts the index's changes: files not found so far are asked about again when it moves. */
+  revision?: number;
   /** Where to stand after the next render: the top, or the heading or block a followed link names. */
   place?: { subpath: string | null } | null;
   /** For the tooltips of wikilinks. */
@@ -68,30 +73,85 @@ let renderToken = 0;
 
 let mounted: MountedEmbed[] = [];
 
+/** The lookups of this render that have no path yet, each to be run again after an index change. */
+let waiting: Array<() => void> = [];
+watch(
+  () => props.revision,
+  () => {
+    const again = waiting;
+    waiting = [];
+    for (const ask of again) ask();
+  },
+);
+
 function releaseEmbeds(): void {
   for (const embed of mounted) embed.destroy();
   mounted = [];
+  waiting = [];
 }
 
-/** Stands the placeholder in an embed's span if its file is online only. Downloads nothing. */
-async function decorateEmbed(span: HTMLElement, token: number): Promise<void> {
+/**
+ * Looks up the file `target` names, and again after each index change until it has a path (#452; for any embed of a
+ * file, `![..](..)` included). `found` draws it; `missing` says that the vault has no such file, and is not called
+ * while that is not known.
+ */
+async function findFile(target: string, token: number, found: (path: string) => void, missing: () => void): Promise<void> {
+  const asked = props.revision;
+  const path = await props.embeds!.resolve(target);
+  if (token !== renderToken) return;
+  if (path) return found(path);
+  if (path === null) missing();
+  const again = (): void => void findFile(target, token, found, missing);
+  if (props.revision === asked) waiting.push(again);
+  else again(); // the index changed while this was being asked
+}
+
+/**
+ * Fills an embed's span (#452; FR-EDT-02, FR-EDT-03, FR-BIN-01; ADR-0004). An image is drawn as in the live
+ * preview: the same `serat-asset:` address, and the same marker while its file is online only. Anything else is
+ * a link to it, or that marker. Nothing here downloads, and a note's content is not shown in place.
+ */
+function fillEmbed(span: HTMLElement, token: number): void {
+  const target = span.getAttribute("data-embed-placeholder") ?? "";
+  const image = isImageTarget(target);
+  // Inside a link the name stays text: the pane has no link in a link.
+  if (!image && !span.closest("a")) {
+    const a = document.createElement("a");
+    a.href = "#";
+    a.setAttribute("data-wikilink", target);
+    a.textContent = span.textContent;
+    span.replaceChildren(a);
+  }
   const embeds = props.embeds;
   if (!embeds) return;
-  const target = span.getAttribute("data-embed-placeholder") ?? "";
-  const path = await embeds.resolve(target);
-  if (!path || token !== renderToken) return;
+  const label = readLink(target).note || target;
+  void findFile(
+    target,
+    token,
+    (path) => void decorateEmbed(embeds, span, target, image, path, token),
+    () => {
+      if (image) span.replaceChildren(imageNotLoaded(label));
+    },
+  );
+}
+
+async function decorateEmbed(embeds: PreviewEmbeds, span: HTMLElement, target: string, image: boolean, path: string, token: number): Promise<void> {
+  const label = readLink(target).note || target;
+  // Asked before anything is requested: an online-only file gets its marker and no `<img>`.
   if (!embeds.host.store.embeds[path]) await probeEmbed(embeds.host, path);
-  if (token !== renderToken || !embeds.host.store.embeds[path]) return;
+  if (token !== renderToken || (!image && !embeds.host.store.embeds[path])) return;
   const original = Array.from(span.childNodes, (node) => node.cloneNode(true));
   const content = (): Node => {
     const fragment = document.createDocumentFragment();
     fragment.append(...original.map((node) => node.cloneNode(true)));
     return fragment;
   };
-  const kind = path.toLowerCase().endsWith(".pdf") ? "pdf" : "file";
-  const embed = mountEmbed({ path, label: target, kind, content }, embeds.host);
+  const kind = image ? "image" : path.toLowerCase().endsWith(".pdf") ? "pdf" : "file";
+  const width = span.getAttribute("data-embed-width");
+  const embed = mountEmbed({ path, label: image ? label : target, kind, content, width }, embeds.host);
   mounted.push(embed);
   span.replaceChildren(embed.dom);
+  standAgain();
 }
 
 const idleSchedule: (cb: () => void) => void =
@@ -126,9 +186,9 @@ async function renderNow(input: string | Text): Promise<void> {
     if (token !== renderToken || !container.value) return;
     if (index >= rendered.length) return;
     const spans = Array.from(rendered[index].querySelectorAll<HTMLElement>("[data-embed-placeholder]"));
+    for (const span of spans) fillEmbed(span, token);
     const anchors = Array.from(rendered[index].querySelectorAll("a"));
     container.value.appendChild(rendered[index]);
-    for (const span of spans) void decorateEmbed(span, token);
     // A dragged link would be a drag of its address, not a selection from where it was pressed.
     for (const a of anchors) {
       a.draggable = false;
@@ -181,8 +241,32 @@ function standAtPlace(rendered: boolean): void {
   const found = subpath.startsWith("^")
     ? [...host.querySelectorAll("p, li, td")].find((el) => el.textContent?.trimEnd().endsWith(subpath))
     : [...host.querySelectorAll("h1, h2, h3, h4, h5, h6")].find((el) => fold(el.textContent ?? "") === fold(subpath.split("#").pop()!));
-  found?.scrollIntoView?.({ block: "center" });
+  if (found) standAt(found);
   if (found || rendered) pendingPlace = null;
+}
+
+/** The element last stood at, kept there while pictures above it arrive, until the person does something. */
+let standing: Element | null = null;
+const GESTURES = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+
+function standAt(element: Element): void {
+  letGo();
+  standing = element;
+  for (const type of GESTURES) window.addEventListener(type, letGo, { capture: true, passive: true });
+  element.scrollIntoView?.({ block: "center" });
+}
+
+function letGo(): void {
+  standing = null;
+  for (const type of GESTURES) window.removeEventListener(type, letGo, { capture: true });
+}
+
+/** A picture loaded, failed or got its marker. Next frame: a failed one is replaced after this runs. */
+function standAgain(): void {
+  if (!standing) return;
+  requestAnimationFrame(() => {
+    if (standing?.isConnected) standing.scrollIntoView?.({ block: "center" });
+  });
 }
 // A jump within the note renders nothing.
 watch(
@@ -196,6 +280,7 @@ watch(
 
 function scheduleRender(source: string | Text): void {
   stale = true;
+  letGo();
   sources += 1;
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
@@ -213,6 +298,7 @@ onBeforeUnmount(() => {
   if (debounceTimer) clearTimeout(debounceTimer);
   renderToken += 1; // invalidate any in-flight render
   releaseEmbeds();
+  letGo();
 });
 
 let down: MouseEvent | null = null;
@@ -237,6 +323,8 @@ function onContainerClick(event: MouseEvent): void {
   event.preventDefault();
   const from = down;
   down = null;
+  // A button inside a link (an online-only embed's Download) does its own work and follows nothing.
+  if (target?.closest("button")) return;
   // Only a primary click opens: not with Shift or Alt, not the second of a double click, not after a drag.
   if (event.type === "auxclick" || event.button !== 0 || event.shiftKey || event.altKey || event.detail > 1) return;
   if (event.detail > 0 && from && Math.hypot(event.clientX - from.clientX, event.clientY - from.clientY) > 4) return;
@@ -294,6 +382,8 @@ defineExpose({ renderNow: () => renderNow(props.source) });
     @click="onContainerClick"
     @keydown="onContainerKey"
     @auxclick="onContainerClick"
+    @load.capture="standAgain"
+    @error.capture="standAgain"
     @mouseover="onContainerPoint"
     @focusin="onContainerFocus"
     @focusout="onContainerBlur"

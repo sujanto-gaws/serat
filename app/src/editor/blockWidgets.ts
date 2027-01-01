@@ -31,14 +31,18 @@
 
 import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import { EditorState, Facet, MapMode, Prec, RangeSetBuilder, StateEffect, StateField, Text, type Extension, type Transaction } from "@codemirror/state";
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+
+import { SafeWidget } from "@/editor/safeWidget";
 import type { SyntaxNode } from "@lezer/common";
 
 import { assetUrl, isImageTarget } from "@/editor/assetUrl";
 export { isImageTarget };
 import { hasResolutionEffect, innerOfLinkNode, linkKey, parseLinkInner, resolutionsField } from "@/editor/linkState";
 import { linkNodeAt } from "@/editor/links";
-import { appendLinked, ignoresLink } from "@/editor/follow";
+import { ignoresLink } from "@/editor/follow";
+import { definedIn, definitionsField } from "@/editor/linkDefinitions";
+import { appendInline } from "@/editor/widgetInline";
 import {
   calloutFences,
   calloutFolded,
@@ -96,9 +100,7 @@ export interface TableModel {
 /** Reads a parsed `Table` node's cells into a plain model, from the
  * document text directly — no re-parsing of pipe syntax, so it can never
  * disagree with what Lezer already decided is a table. Cell text is taken
- * verbatim (inline Markdown *inside* a cell is not further rendered in
- * P1 — a documented scope trim, not a data loss: the source is unaffected
- * and split-preview renders it in full via `markdown-it`). */
+ * verbatim; `widgetInline.ts` draws the inline Markdown in it. */
 export function readTableModel(doc: Text, tableNode: SyntaxNode): TableModel {
   const header: string[] = [];
   const rows: string[][] = [];
@@ -124,16 +126,28 @@ export function readTableModel(doc: Text, tableNode: SyntaxNode): TableModel {
 // Widgets
 // ---------------------------------------------------------------------------
 
-class TableWidget extends WidgetType {
-  constructor(private readonly model: TableModel) {
+class TableWidget extends SafeWidget {
+  /** The labels in the cells that the note defines. */
+  private readonly defined: ReadonlySet<string>;
+
+  constructor(
+    private readonly model: TableModel,
+    definitions: ReadonlyMap<string, number>,
+    private readonly source: string,
+  ) {
     super();
+    this.defined = definedIn([...model.header, ...model.rows.flat()], definitions);
   }
 
   eq(other: TableWidget): boolean {
-    return JSON.stringify(this.model) === JSON.stringify(other.model);
+    return sameLabels(this.defined, other.defined) && JSON.stringify(this.model) === JSON.stringify(other.model);
   }
 
-  toDOM(view?: EditorView): HTMLElement {
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(view?: EditorView): HTMLElement {
     const table = document.createElement("table");
     table.className = "serat-table-widget";
     if (this.model.header.length > 0) {
@@ -141,7 +155,7 @@ class TableWidget extends WidgetType {
       const tr = document.createElement("tr");
       for (const cell of this.model.header) {
         const th = document.createElement("th");
-        appendLinked(th, cell, view, table);
+        appendInline(th, cell, view, table, { cell: true, defined: this.defined });
         tr.appendChild(th);
       }
       thead.appendChild(tr);
@@ -152,7 +166,7 @@ class TableWidget extends WidgetType {
       const tr = document.createElement("tr");
       for (const cell of row) {
         const td = document.createElement("td");
-        appendLinked(td, cell, view, table);
+        appendInline(td, cell, view, table, { cell: true, defined: this.defined });
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
@@ -179,7 +193,7 @@ function keep(embed: MountedEmbed): HTMLElement {
   return embed.dom;
 }
 
-function release(dom: HTMLElement): void {
+function unmount(dom: HTMLElement): void {
   mounted.get(dom)?.destroy();
   mounted.delete(dom);
 }
@@ -191,7 +205,7 @@ function onButton(event: Event): boolean {
 
 /** A `![[note]]` or non-image binary whose file is online only. While it is local there is no widget, so the
  * source shows as before. */
-class FileEmbedWidget extends WidgetType {
+class FileEmbedWidget extends SafeWidget {
   constructor(
     private readonly host: EmbedHost,
     private readonly path: string,
@@ -205,7 +219,11 @@ class FileEmbedWidget extends WidgetType {
     return this.path === other.path && this.label === other.label && this.source === other.source;
   }
 
-  toDOM(): HTMLElement {
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(): HTMLElement {
     const kind = this.path.toLowerCase().endsWith(".pdf") ? "pdf" : "file";
     return keep(
       mountEmbed(
@@ -215,8 +233,8 @@ class FileEmbedWidget extends WidgetType {
     );
   }
 
-  destroy(dom: HTMLElement): void {
-    release(dom);
+  protected override release(dom: HTMLElement): void {
+    unmount(dom);
   }
 
   ignoreEvent(event: Event): boolean {
@@ -228,12 +246,13 @@ class FileEmbedWidget extends WidgetType {
  * `<img src=serat-asset…>` (platform-aware URL, ADR-0017); with none (not
  * resolved yet, or the scheme handler is not there) or when the image fails
  * to load, it renders a labelled placeholder, never a broken image. */
-class ImageEmbedWidget extends WidgetType {
+class ImageEmbedWidget extends SafeWidget {
   constructor(
     private readonly label: string,
     private readonly resolvedPath: string | null,
     private readonly widthAttr: string | null,
-    private readonly host: EmbedHost | null = null,
+    private readonly host: EmbedHost | null,
+    private readonly source: string,
   ) {
     super();
   }
@@ -248,7 +267,11 @@ class ImageEmbedWidget extends WidgetType {
     return imageNotLoaded(this.label);
   }
 
-  toDOM(): HTMLElement {
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(): HTMLElement {
     // components.md §4's rule, restated once and enforced everywhere: "a
     // plain <img src='serat-asset://…'>, and nothing else". Never
     // <object>/<iframe>/inline SVG/v-html.
@@ -271,8 +294,8 @@ class ImageEmbedWidget extends WidgetType {
     return img;
   }
 
-  destroy(dom: HTMLElement): void {
-    release(dom);
+  protected override release(dom: HTMLElement): void {
+    unmount(dom);
   }
 
   ignoreEvent(event: Event): boolean {
@@ -348,21 +371,18 @@ export interface CalloutQueries {
 /** The query blocks drawn inside a callout's DOM, to be destroyed with it. */
 const calloutBlocks = new WeakMap<HTMLElement, Array<[QueryWidget, HTMLElement]>>();
 
-/** Text nodes and <br>, no HTML parsing at all: full inline-Markdown rendering inside a callout body is
- * split-preview's job for now, the same trade-off `readTableModel` documents for table cells. */
-function appendLines(body: HTMLElement, lines: string[], view: EditorView | undefined, root: HTMLElement): void {
+/** One run of a callout's body, between its queries. */
+function appendLines(body: HTMLElement, lines: string[], view: EditorView | undefined, root: HTMLElement, defined: ReadonlySet<string>): void {
   const text = lines.join("\n").trim();
-  if (text === "") return;
-  text.split("\n").forEach((line, index) => {
-    if (index > 0) body.appendChild(document.createElement("br"));
-    appendLinked(body, line, view, root);
-  });
+  if (text !== "") appendInline(body, text, view, root, { defined });
 }
 
-class CalloutWidget extends WidgetType {
+class CalloutWidget extends SafeWidget {
   /** Foldable = has a `-`/`+` marker AND a non-empty body (editor.md). */
   private readonly lines: number;
   private readonly foldable: boolean;
+  /** The labels in the title and body that the note defines. */
+  private readonly defined: ReadonlySet<string>;
 
   constructor(
     private readonly header: CalloutHeader,
@@ -371,9 +391,12 @@ class CalloutWidget extends WidgetType {
     private readonly fold: CalloutFold | null,
     /** The block start at build time: only seeds a stable DOM id (not part of `eq`). */
     private readonly from: number = 0,
-    private readonly queries: CalloutQueries | null = null,
+    private readonly queries: CalloutQueries | null,
+    definitions: ReadonlyMap<string, number>,
+    private readonly source: string,
   ) {
     super();
+    this.defined = definedIn([header.title, bodyText], definitions);
     this.lines = countBodyLines(bodyText);
     this.foldable = header.fold !== null && this.lines > 0;
   }
@@ -396,7 +419,7 @@ class CalloutWidget extends WidgetType {
   /** Everything except the fold state: if it differs the DOM is rebuilt, if not it is patched in place so the
    * glyph's turn can transition. */
   private signature(): string {
-    return JSON.stringify([this.header.type, this.header.title, this.header.fold, this.bodyText, this.queries?.path, this.queries?.fences]);
+    return JSON.stringify([this.header.type, this.header.title, this.header.fold, this.bodyText, this.queries?.path, this.queries?.fences, [...this.defined]]);
   }
 
   private countText(): string {
@@ -420,7 +443,7 @@ class CalloutWidget extends WidgetType {
     );
   }
 
-  destroy(dom: HTMLElement): void {
+  protected override release(dom: HTMLElement): void {
     for (const [widget, root] of calloutBlocks.get(dom) ?? []) widget.destroy(root);
     calloutBlocks.delete(dom);
   }
@@ -439,7 +462,11 @@ class CalloutWidget extends WidgetType {
     if (count) count.hidden = !collapsed;
   }
 
-  toDOM(view?: EditorView): HTMLElement {
+  protected get asText(): string {
+    return this.source;
+  }
+
+  protected draw(view?: EditorView): HTMLElement {
     const container = document.createElement("div");
     container.className = `serat-callout serat-callout-${this.header.type}`;
     container.setAttribute("data-callout", this.header.type);
@@ -449,7 +476,7 @@ class CalloutWidget extends WidgetType {
     title.className = "serat-callout-title";
     const titleText = document.createElement("span");
     titleText.className = "serat-callout-title-text";
-    appendLinked(titleText, this.header.title, view, container);
+    appendInline(titleText, this.header.title, view, container, { defined: this.defined });
 
     let body: HTMLElement | null = null;
     if (this.lines > 0) {
@@ -463,13 +490,13 @@ class CalloutWidget extends WidgetType {
       const lines = this.bodyText.split("\n");
       let next = 0;
       for (const fence of this.queries?.fences ?? []) {
-        appendLines(body, lines.slice(next, fence.first), view, container);
+        appendLines(body, lines.slice(next, fence.first), view, container, this.defined);
         const slot = document.createElement("div");
         slot.className = "serat-callout-query";
         body.appendChild(slot);
         next = fence.last + 1;
       }
-      appendLines(body, lines.slice(next), view, container);
+      appendLines(body, lines.slice(next), view, container, this.defined);
     }
 
     if (this.foldable && body) {
@@ -528,7 +555,7 @@ class CalloutWidget extends WidgetType {
     return container;
   }
 
-  updateDOM(dom: HTMLElement, view?: EditorView): boolean {
+  protected override redraw(dom: HTMLElement, view?: EditorView): boolean {
     if (dom.getAttribute("data-sig") !== this.signature()) return false;
     this.applyFold(dom, view);
     return true;
@@ -583,6 +610,11 @@ interface BlockDecoration {
   decoration: ReturnType<typeof Decoration.replace>;
 }
 
+/** A widget draws `[a]` as a link only while the note defines it. */
+const definitionsOf = (state: EditorState): ReadonlyMap<string, number> => state.field(definitionsField, false)?.counts ?? new Map();
+
+const sameLabels = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => a.size === b.size && [...a].every((label) => b.has(label));
+
 function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoration | null {
   const doc = state.doc;
   if (node.type.name === "Table") {
@@ -590,7 +622,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     return {
       from: node.from,
       to: node.to,
-      decoration: Decoration.replace({ widget: new TableWidget(model), block: true }),
+      decoration: Decoration.replace({ widget: new TableWidget(model, definitionsOf(state), doc.sliceString(node.from, node.to)), block: true }),
     };
   }
   if (node.type.name === "SeratEmbed") {
@@ -619,7 +651,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
       from: node.from,
       to: node.to,
       decoration: Decoration.replace({
-        widget: new ImageEmbedWidget(link.note || link.target, resolvedPath, width, host),
+        widget: new ImageEmbedWidget(link.note || link.target, resolvedPath, width, host, doc.sliceString(node.from, node.to)),
       }),
     };
   }
@@ -649,7 +681,7 @@ function decorationForNode(state: EditorState, node: SyntaxNode): BlockDecoratio
     return {
       from: node.from,
       to: node.to,
-      decoration: Decoration.replace({ widget: new CalloutWidget(header, body, fold, node.from, queries), block: true }),
+      decoration: Decoration.replace({ widget: new CalloutWidget(header, body, fold, node.from, queries, definitionsOf(state), source), block: true }),
     };
   }
   if (node.type.name === "FencedCode") {
@@ -697,7 +729,13 @@ function decorationsInRange(state: EditorState, from: number, to: number, select
           return; // any touched line reveals the whole construct's source
         }
       }
-      const built = decorationForNode(state, node.node);
+      let built: BlockDecoration | null = null;
+      try {
+        built = decorationForNode(state, node.node);
+      } catch (error) {
+        // The block stays as its source. A throw here would end the transaction, and the key in it (#398).
+        console.warn("A block could not be drawn; its source is shown.", error);
+      }
       if (built) {
         results.push(built);
         return false; // do not also decorate nested nodes (e.g. a table's own cells)
@@ -963,7 +1001,9 @@ function updateBlockWidgets(value: BlockWidgetState, tr: Transaction): BlockWidg
     // Resolved paths arrived (or were refreshed): embed widgets depend on them
     // and the answer can touch any embed in view, so rebuild once. This is an
     // IPC-arrival event, not a keystroke.
-    if (hasResolutionEffect(tr.effects) || tr.effects.some((e) => e.is(refreshEmbeds))) {
+    // A definition typed or removed can make or unmake a link in any table (rare: most changes leave them).
+    const defined = tr.state.field(definitionsField, false)?.key !== tr.startState.field(definitionsField, false)?.key;
+    if (defined || hasResolutionEffect(tr.effects) || tr.effects.some((e) => e.is(refreshEmbeds))) {
       return buildAll(tr.state);
     }
     if (
@@ -1069,7 +1109,9 @@ export function onlineEmbedAtCaret(view: EditorView): string | null {
 /** Minimal widget styling (serat-identity.md tokens). Injected
  * by CodeMirror into the editor's shadow root, so it needs no CSP exception. */
 const widgetTheme = EditorView.baseTheme({
-  ".serat-table-widget": { borderCollapse: "collapse", margin: "0.4em 0" },
+  // `contain`: a key typed above a large formatted table must not paint the table again (#448, NFR-PRF-02;
+  // `nfr-prf-02-table-widget.spec.ts`).
+  ".serat-table-widget": { borderCollapse: "collapse", margin: "0.4em 0", contain: "layout style" },
   ".serat-table-widget th, .serat-table-widget td": {
     border: "1px solid var(--serat-border-hairline)",
     padding: "2px 8px",
@@ -1145,5 +1187,5 @@ const isFolded = calloutFolded.of((state, from) => {
 export function blockWidgetsExtension(): Extension {
   // `Prec.high`: an inline embed widget must win over the reveal plugin's hidden `![[`, which starts at the
   // same position and would otherwise swallow the whole widget.
-  return [resolutionsField, calloutFoldField, Prec.high(blockWidgetsField), widgetTheme, embedProbePlugin, isFolded, ...queryBlockExtension()];
+  return [resolutionsField, calloutFoldField, definitionsField, Prec.high(blockWidgetsField), widgetTheme, embedProbePlugin, isFolded, ...queryBlockExtension()];
 }

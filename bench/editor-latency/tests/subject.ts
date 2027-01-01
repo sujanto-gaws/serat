@@ -100,7 +100,7 @@ const TAURI_STUB = `
     };
     // Task #147: since the vault chooser (#151) the shell shows "No vault open" and hides the editor (v-show) unless
     // the launch boot info names a vault. The harness stubs one, so the editor is mounted and visible as before.
-    // vault and vault_id are fake in bridge mode too: the bridge's own vault is a temp directory the shell never sees.
+    // Fake for the stub arm. With a bridge, openNoteForLatencyTest puts the open vault's own id and root here.
     window.__SERAT_BOOT__ = { vault: "/bench/vault", vault_id: "bench-vault-id", open: null, exit_after_ready: false };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
@@ -162,6 +162,14 @@ export interface OpenOptions {
   note?: { path: string; hash: string };
 }
 
+/** The bridge's open vault, as `BootInfo` names it. */
+async function openVault(bridge: string, token: string): Promise<{ vault: string; vault_id: string }> {
+  const response = await fetch(`${bridge}/invoke/index_status`, { method: "POST", headers: { "content-type": "application/json", "x-serat-bridge-token": token }, body: "{}" });
+  const status = (await response.json()) as { vault_id?: string; root?: string };
+  if (!status.vault_id || !status.root) throw new Error(`the IPC bridge names no open vault: ${JSON.stringify(status)}`);
+  return { vault: status.root, vault_id: status.vault_id };
+}
+
 /** Serves dist-bench, loads the fixture and returns the editable surface. */
 export async function openNoteForLatencyTest(page: Page, options: OpenOptions = {}): Promise<Subject> {
   const dir = benchDistDir();
@@ -180,6 +188,12 @@ export async function openNoteForLatencyTest(page: Page, options: OpenOptions = 
     await page.addInitScript({ content: `window.__SERAT_IPC_BRIDGE__ = ${JSON.stringify(options.ipcBridge)}; window.__SERAT_IPC_BRIDGE_TOKEN__ = ${JSON.stringify(options.ipcToken ?? "")};` });
   }
   await page.addInitScript({ content: TAURI_STUB });
+  // The boot info must name the vault that `index_status` names. With another id the page takes it for a reload
+  // after a vault switch and drops the note (App.vue `askStatus`, task #391), as the application would.
+  if (options.ipcBridge) {
+    const vault = await openVault(options.ipcBridge, options.ipcToken ?? "");
+    await page.addInitScript({ content: `Object.assign(window.__SERAT_BOOT__, ${JSON.stringify(vault)});` });
+  }
   if (options.bootOpen) await page.addInitScript({ content: `window.__SERAT_BOOT__.open = ${JSON.stringify(options.bootOpen)};` });
   // Starvation repro for the harness (task #202): SERAT_CPU_THROTTLE=6 slows the page 6x. Never set in CI.
   const throttle = Number(process.env.SERAT_CPU_THROTTLE ?? "1");

@@ -14,9 +14,10 @@ const ORIGIN = "http://serat.test";
 /** `all`: every fact of the acceptance's "All of today's facts". `paged`: the same, with more online-only files
  * than one page holds. `notsaved`: the same, the write failing on
  * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). `unread`: `all` with notes
- * Serat could not read as well (#402); `query`: a note with a query result. `bom`: a note that starts with a byte
- * order mark, whose saves succeed (#428). */
-type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom";
+ * Serat could not read as well (#402); `query`: a note with a query result; `rows`: files in the tree. `bom`: a note that starts with a byte
+ * order mark, whose saves succeed (#428). `tables`: a note with a table at its top and one far below (#398). `hint`: the same with a web link in the far one, whose
+ * saves succeed. `ime`: a short table between two lines; saves succeed (#460). */
+type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom" | "tables" | "hint" | "ime";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
 function mock(scenario: Scenario): void {
@@ -46,6 +47,7 @@ function mock(scenario: Scenario): void {
     Object.assign(status, { refused_names: 3, not_local: 2, extraction: { state: "off", reason: "confinement_unavailable" } });
   }
   if (scenario === "unread") Object.assign(status, { unread_notes: 3 });
+  w.__status = status;
   const long = "a-single-unbroken-file-name-".repeat(5);
   const answers: Record<string, unknown> = {
     index_status: status,
@@ -82,6 +84,14 @@ function mock(scenario: Scenario): void {
     Object.assign(answers.read_file as object, { text: 'line 1\n\n```sq\ntable owner from "bench"\n```\n\nline 2\n' });
   }
   if (scenario === "bom") Object.assign(answers.read_file as object, { text: "\uFEFF# Title\n\nbody\n" });
+  if (scenario === "tables" || scenario === "hint") {
+    const table = (cell: string) => `| a | b |\n| - | - |\n| ${cell} | y |\n`;
+    const filler = Array.from({ length: 300 }, (_, i) => `line ${i}\n`).join("\n");
+    Object.assign(answers.read_file as object, { text: `first\n\n${table("near")}\n${filler}\n${table(scenario === "hint" ? "[w](https://hint.example/)" : "far")}\nafter\n` });
+  }
+  if (scenario === "ime") {
+    Object.assign(answers.read_file as object, { text: "first line\n\n| a | b |\n| - | - |\n| x | y |\n\nlast line\n" });
+  }
   let id = 0;
   const callbacks = new Map<number, (event: unknown) => void>();
   const listeners = new Map<string, number[]>();
@@ -110,7 +120,7 @@ function mock(scenario: Scenario): void {
       }
       if (scenario === "rows" && command === "read_file" && (args as any).args.path === "Far.md") throw { kind: "not_local", path: "Far.md", size: 120 };
       if (scenario === "rows" && command === "hydrate") return new Promise(() => {});
-      if (scenario === "bom" && command === "save_patch") {
+      if ((scenario === "bom" || scenario === "hint" || scenario === "ime") && command === "save_patch") {
         const saves = (w.__saves ||= []) as unknown[];
         saves.push((args as any).args);
         return { path: "Note.md", hash: `s${saves.length}`, mtime_ms: 0, bytes: 0 };
@@ -2008,3 +2018,242 @@ test("compare: a change under the view moves no button, and Show newer text keep
   await expect(show).toHaveCount(0);
   expect((await places())[0]).toBe(0);
 });
+
+// #398 (NFR-REL-01): CodeMirror draws widgets in its own measure step after a scroll. A widget that throws there
+// left the view half built, and what was typed next was saved at another place in the note.
+test("a block that cannot be drawn while scrolling: the keys still go in at the caret", async ({ page }) => {
+  await open(page, "tables", 1280);
+  await expect(page.locator(".serat-table-widget")).toHaveCount(1); // the far table is not drawn yet
+  const run = (body: string) =>
+    page.evaluate(
+      `(() => { const view = document.querySelector(".cm-editor-host").shadowRoot.querySelector(".cm-content").cmTile.root.view; ${body} })()`,
+    );
+  await run(`const near = view.contentDOM.querySelector(".serat-table-widget");
+    Object.getPrototypeOf(near.cmTile.widget).draw = () => { throw new Error("stub, #398"); };
+    view.focus(); view.dispatch({ selection: { anchor: 0 } });`);
+  await run(`view.scrollDOM.scrollTop = view.lineBlockAt(view.state.doc.toString().indexOf("far")).top - 100;`);
+  await expect(page.locator(".serat-undrawn")).toContainText("| far | y |");
+  const first = await run(`return view.state.doc.line(1).text;`);
+  await page.keyboard.type("ZQXW");
+  expect(await run(`return view.state.doc.line(1).text;`)).toBe(`ZQXW${first}`);
+  await expect(page.getByTestId("plain-text-note")).toHaveCount(0);
+});
+
+// #398 (NFR-REL-01), joined to #439: a link of a table is drawn in the measure step too. A hint that throws costs
+// the hint (#440); anything else thrown by the link costs the table, which shows its source.
+for (const [what, property] of [["hint", "title"], ["link", "draggable"]] as const) {
+  test(`a ${what} that throws in a table drawn on scroll: typed keys are saved at the caret`, async ({ page }) => {
+    await serve(page, "hint", 1280);
+    await expect(page.locator(".serat-table-widget")).toHaveCount(1); // the far table is not drawn yet
+    const run = (body: string) =>
+      page.evaluate(
+        `(() => { const view = document.querySelector(".cm-editor-host").shadowRoot.querySelector(".cm-content").cmTile.root.view; ${body} })()`,
+      );
+    await page.evaluate(
+      (name) =>
+        Object.defineProperty(HTMLAnchorElement.prototype, name, {
+          configurable: true,
+          get: () => "",
+          set() {
+            throw new Error("stub, #398");
+          },
+        }),
+      property,
+    );
+    await run(`view.focus(); view.dispatch({ selection: { anchor: 0 } });`);
+    await run(`view.scrollDOM.scrollTop = view.lineBlockAt(view.state.doc.toString().indexOf("hint.example")).top - 100;`);
+    if (what === "link") await expect(page.locator(".serat-undrawn")).toContainText("| [w](https://hint.example/) | y |");
+    else await expect(page.locator(".serat-table-widget a", { hasText: "w" })).toBeVisible();
+    await page.keyboard.type("ZQXW");
+    expect(await run(`return view.state.doc.line(1).text;`)).toBe("ZQXWfirst");
+    const inserted = () =>
+      page.evaluate(() =>
+        ((window as any).__saves ?? []).flatMap((s: { patches: { from: { line: number; col: number }; insert: string }[] }) =>
+          s.patches.map((p) => `${p.from.line}:${p.from.col} ${p.insert}`),
+        ),
+      );
+    await expect.poll(inserted, { timeout: 10_000 }).toEqual(["0:0 ZQXW"]);
+  });
+}
+
+// #460 (NFR-REL-01, FR-EDT-01): composing over a selection that runs from a table's row into the text below it.
+// With @codemirror/view 6.43.11 the composition's first letter was left in the text and saved; 6.43.15 deletes the
+// selection first.
+test("composing over a selection from inside a table: only the committed text is saved, and one undo takes it back", async ({ page }) => {
+  await serve(page, "ime", 1280);
+  await expect(page.locator(".serat-table-widget")).toHaveCount(1);
+  const run = (body: string) =>
+    page.evaluate(
+      `(() => { const view = document.querySelector(".cm-editor-host").shadowRoot.querySelector(".cm-content").cmTile.root.view; ${body} })()`,
+    );
+  const original = (await run(`return view.state.doc.toString();`)) as string;
+  const expected = "first line\n\n| a | b |\n| - | - |\n\u6f22st line\n";
+  await run(`view.focus(); const text = view.state.doc.toString();
+    view.dispatch({ selection: { anchor: text.indexOf("| x"), head: text.indexOf("last") + 2 } });`);
+  const input = await page.context().newCDPSession(page);
+  await input.send("Input.imeSetComposition", { text: "k", selectionStart: 1, selectionEnd: 1 });
+  await input.send("Input.insertText", { text: "\u6f22" });
+  expect(await run(`return view.state.doc.toString();`)).toBe(expected);
+
+  /** The text on disk after each save so far. */
+  const written = async () => {
+    const saves = (await page.evaluate(() => (window as any).__saves ?? [])) as {
+      patches: { from: { line: number; col: number }; to: { line: number; col: number }; insert: string }[];
+    }[];
+    let text = original;
+    return saves.map(({ patches }) => {
+      const lines = text.split("\n");
+      const offset = (at: { line: number; col: number }) => lines.slice(0, at.line).join("\n").length + (at.line ? 1 : 0) + at.col;
+      for (const patch of [...patches].reverse()) text = text.slice(0, offset(patch.from)) + patch.insert + text.slice(offset(patch.to));
+      return text;
+    });
+  };
+  await expect.poll(written, { timeout: 10_000 }).toEqual([expected]);
+
+  await page.keyboard.press("Control+z");
+  expect(await run(`return view.state.doc.toString();`)).toBe(original);
+  await expect.poll(written, { timeout: 10_000 }).toEqual([expected, original]);
+});
+
+// "Search is behind" (#423; index-state-copy.md), TC-232: the item in the crowded strip and below the compact width.
+const fallBehind = async (page: Page, behind: string | null = "locked") => {
+  await page.evaluate((cause) => (window as any).__emit("index://status", { ...(window as any).__status, behind: cause }), behind);
+  await settled(page);
+};
+/** The not-saved lines that stand: their words and widths. */
+const allNotSaved = (page: Page) =>
+  page.locator(".statusbar .save-failure, .statusbar .save-blocked").evaluateAll((lines) =>
+    lines.map((e) => ({ words: e.textContent, width: e.getBoundingClientRect().width })),
+  );
+const uncut = (page: Page, selector: string) => page.locator(selector).evaluate((e) => e.scrollWidth <= e.clientWidth);
+
+// `clean`: nothing unsaved, the full words. `notsaved` and `all` (changed on disk): "Search behind" at every width.
+for (const scenario of ["clean", "notsaved", "all"] as const) {
+  test(`search behind: the item is never cut and takes nothing from a not-saved line (${scenario})`, async ({ page }) => {
+    await open(page, scenario, 1280);
+    const toggle = page.getByTestId("behind-toggle");
+    for (const width of [1400, 1280, 1200, 1162, 1000, 720, 719, 640, 400, 240]) {
+      const at = `at ${width}`;
+      await fallBehind(page, null);
+      await resize(page, width);
+      const before = await allNotSaved(page);
+      expect(before.length > 0, at).toBe(scenario !== "clean");
+      // Without the item: below the narrowest window the app is laid out for, some of the strip is outside anyway.
+      const wrong = (await strip(page)).wrong;
+      await fallBehind(page);
+      await expect(page.getByTestId("index-state"), at).toHaveCount(0);
+      expect((await strip(page)).wrong, at).toEqual(wrong);
+      if (width > 240) expect(wrong, at).toEqual([]);
+      const after = await allNotSaved(page);
+      expect(after.map((l) => l.words), at).toEqual(before.map((l) => l.words));
+      after.forEach((line, i) => expect(line.width, `${at}: ${line.words}`).toBeGreaterThanOrEqual(before[i].width - 0.5));
+      const short = scenario !== "clean" || width < 720;
+      await expect(toggle).toHaveAccessibleName(short ? "Search behind" : "Search is behind What to do");
+      await expect(toggle).toHaveAccessibleDescription("Search may miss some changes");
+      await expect(toggle).toHaveAttribute("title", /^Search may miss some changes/);
+      for (const part of short ? [".index-off-short"] : [".index-off-words", ".index-off-what"]) {
+        expect(await uncut(page, `.index-behind ${part}`), `${at} ${part}`).toBe(true);
+      }
+      await expect(page.locator(`.index-behind ${short ? ".index-off-short" : ".index-off-what"}`)).toHaveCSS("text-decoration-line", "underline");
+    }
+  });
+}
+
+for (const [width, height] of [[1280, 720], ...SMALL] as const) {
+  test(`search behind, ${width}x${height}: the panel is inside the window, by key, and follows a resize`, async ({ page }) => {
+    await open(page, "notsaved", width);
+    await resize(page, width, height);
+    await fallBehind(page, "read_only");
+    const toggle = page.getByTestId("behind-toggle");
+    const panel = page.getByTestId("behind-panel");
+    // TC-238: in the index state's place in the Tab order.
+    await expect(page.locator(".statusbar button").first()).toHaveAttribute("data-testid", "behind-toggle");
+    for (const key of ["Enter", "Space"]) {
+      await toggle.focus();
+      await page.keyboard.press(key);
+      await expect.poll(() => inside(page, "behind-panel", "behind-toggle"), { message: key }).toEqual([]);
+      await expect(panel).toHaveRole("dialog");
+      await expect(panel).toHaveAccessibleName("Search may miss some changes");
+      await page.keyboard.press("Escape");
+      await expect(panel).toBeHidden();
+      await expect(toggle).toBeFocused();
+    }
+    await toggle.click();
+    if (await panel.evaluate((e) => e.scrollHeight > e.clientHeight)) await scrollsTo(page, "behind-panel", "#behind-panel p:last-child");
+    for (const next of [1280, 720, 719, 400, width]) {
+      await resize(page, next, height);
+      await expect.poll(() => inside(page, "behind-panel", "behind-toggle"), { message: `at ${next}` }).toEqual([]);
+    }
+  });
+}
+
+// TC-232 at every width, not a list (index-state-copy.md, "Beside the other facts"): while a not-saved line stands,
+// the item is as wide as the index state it took the place of, so no line is narrower for it. An evaluate cannot
+// resize the window, so the strip is given each width, in a viewport on each side of the 719px media query.
+interface Misses {
+  widths: number;
+  wrong: string[];
+}
+
+const sweep = (page: Page, from: number, to: number): Promise<Misses> =>
+  page.evaluate(
+    async ([from, to]) => {
+      const w = window as any;
+      const bar = document.querySelector<HTMLElement>(".statusbar")!;
+      const vault = (document.querySelector("#app") as any).__vue_app__.config.globalProperties.$pinia._s.get("vault");
+      const tick = () => new Promise((done) => setTimeout(done, 0));
+      const put = async (notes: number, behind: string | null) => {
+        w.__emit("index://status", { ...w.__status, state: { kind: "ready", note_count: notes }, behind });
+        await tick();
+      };
+      const width = (selector: string) => bar.querySelector(selector)?.getBoundingClientRect().width ?? 0;
+      const read = () => ({
+        place: width(".index") || width(".index-behind"),
+        lines: [...bar.querySelectorAll(".save-failure, .save-blocked")].map((e) => e.getBoundingClientRect().width),
+        height: bar.getBoundingClientRect().height,
+      });
+      const wrong: string[] = [];
+      let widths = 0;
+      for (const notes of [1, 12, 20000]) {
+        for (const message of [vault.marksText as string, ""]) {
+          vault.setMark(message);
+          await put(notes, null);
+          const before = [];
+          for (let px = from; px <= to; px++) {
+            bar.style.width = `${px}px`;
+            before.push(read());
+          }
+          await put(notes, "locked");
+          const item = bar.querySelector<HTMLElement>(".index-behind")!;
+          const button = item.querySelector("button")!;
+          const words = item.querySelector<HTMLElement>(".index-off-short")!;
+          for (let px = from; px <= to; px++) {
+            bar.style.width = `${px}px`;
+            const was = before[px - from];
+            const now = read();
+            widths += 1;
+            const at = `${px}px, ${notes} notes, ${message ? "a" : "no"} message`;
+            if (was.lines.length === 0 || now.lines.length !== was.lines.length) wrong.push(`${at}: lines ${was.lines} -> ${now.lines}`);
+            if (now.lines.some((line, i) => line < was.lines[i] - 0.5)) wrong.push(`${at}: narrower ${was.lines} -> ${now.lines}`);
+            if (Math.abs(now.place - was.place) > 0.5) wrong.push(`${at}: place ${was.place} -> ${now.place}`);
+            if (now.height !== was.height) wrong.push(`${at}: height ${was.height} -> ${now.height}`);
+            const r = button.getBoundingClientRect();
+            if (words.scrollWidth > words.clientWidth || r.right > item.getBoundingClientRect().right + 0.5) wrong.push(`${at}: the item is cut`);
+            if (r.height < 23.9 || r.width < 23.9) wrong.push(`${at}: target ${r.width}x${r.height}`);
+          }
+        }
+      }
+      bar.style.width = "";
+      return { widths, wrong: [...wrong.slice(0, 8), ...(wrong.length > 8 ? [`and ${wrong.length - 8} more`] : [])] };
+    },
+    [from, to],
+  );
+
+for (const scenario of ["notsaved", "all", "unread"] as const) {
+  test(`search behind, every width: no not-saved line is narrower for it (${scenario})`, async ({ page }) => {
+    await open(page, scenario, 1500);
+    expect(await sweep(page, 720, 1500)).toEqual({ widths: 781 * 6, wrong: [] });
+    await resize(page, 719);
+    expect(await sweep(page, 230, 719)).toEqual({ widths: 490 * 6, wrong: [] });
+  });
+}
