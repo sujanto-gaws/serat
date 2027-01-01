@@ -190,7 +190,8 @@ async function open(page: Page, scenario: Scenario, width: number): Promise<void
     await expect(page.getByTestId("updated-externally")).toBeVisible();
     await expect(page.getByTestId("save-blocked")).toBeVisible(); // after the autosave is refused
   } else {
-    await expect(page.getByTestId("save-failure-toggle")).toBeVisible();
+    // `query` refuses its save as changed on disk and cannot compare; `notsaved` cannot write at all.
+    await expect(page.getByTestId(scenario === "query" ? "save-blocked" : "save-failure-toggle")).toBeVisible();
   }
   await setMessage(page, LONG_MESSAGE);
   await settled(page);
@@ -314,7 +315,7 @@ const PANELS = [
   ["settings-problems", "settings-panel", ["p"]],
 ] as const;
 
-// #411 (the "Not built" rule in editor.md) takes `save-failure-toggle` out of the `all` scenario.
+// No `save-failure-toggle`: a save refused for a changed file has one line, the one with *Compare* (#411).
 const BUTTONS = [
   "extraction-toggle",
   "refused-names",
@@ -322,7 +323,6 @@ const BUTTONS = [
   "settings-problems",
   "settings-dismiss",
   "blocked-compare",
-  "save-failure-toggle",
   "theme-switch",
 ];
 
