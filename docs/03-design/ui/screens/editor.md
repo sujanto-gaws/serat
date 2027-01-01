@@ -415,6 +415,7 @@ architecture.md §3.1.1 item 6 rules that the vault is not changed unless the op
 |---|---|
 | The note could not be saved (read-only file, full disk, any other refused save, mixed line endings included) | `Serat could not save it. Fix the cause and save, or undo what you typed since it stopped saving, then open the vault again. If neither works, copy the text before closing Serat: closing discards it.` |
 | It has a conflict with the file on disk | `Choose a version in the notice on the note, then open the vault again.` |
+| Its save was refused because the file changed on disk, and the difference has not arrived after 5 s (#411) | `It changed on disk, and Serat is still comparing the two. Wait a moment, then open the vault again. If this stays, copy the text before closing Serat: closing discards it.` |
 | It was deleted on disk, and nothing was typed | `It was deleted on disk. Save to recreate it, or open another note to leave it. Then open the vault again.` |
 | It was deleted on disk, with typed text | `It was deleted on disk. Save to recreate it, then open the vault again. If it cannot be saved, copy the text before closing Serat: closing discards it.` |
 | Its save is still running, or no other cause is known | `It is not saved yet. Wait a moment, then open the vault again.` |
