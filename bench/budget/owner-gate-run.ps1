@@ -14,10 +14,16 @@ plan, scanner state, processor load). Folder paths, the user name and the comput
 are removed before anything is written. It sends nothing anywhere. cargo downloads the
 Rust libraries it needs when it builds.
 
-It changes no Windows setting, no power plan and nothing in the virus scanner, and needs no
-administrator rights. While it runs it asks Windows not to sleep; the request ends with it.
-Serat is started only on a made-up vault in bench\vaults, with its settings and web view
-folders inside bench\out\owner-gate, so your own vault and settings are not opened.
+YOUR OWN SERAT IS NOT TOUCHED: not your vault, not the vault Serat remembers, not your
+settings, not its web view data; and no window of yours is closed. Serat is started only on
+a made-up vault in bench\vaults, with settings and web view folders of its own inside
+bench\out\owner-gate. Before the first figure the script proves that Serat reads the
+settings folder it was given. Do not run the script as administrator.
+
+WHAT IT TOUCHES: this checkout (the build in target, the made-up vaults, bench\out,
+serat-gate-run.json), the temporary folder, and cargo's own folder for libraries it
+downloads. It changes no Windows setting, no power plan and nothing in the virus scanner.
+While it runs it asks Windows not to sleep; the request ends with it.
 
   -Only a,b    run these parts again (names are printed at the start)
   -Restart     forget the finished parts; the old file is kept as serat-gate-run.previous.json
@@ -112,6 +118,14 @@ foreach ($name in $Only) {
     }
 }
 if ($Sample -and -not $Rehearsal) { Stop-Run '-Sample is only for the hosted test and needs -Rehearsal.' }
+Write-Host 'Your own Serat is not touched: not its vault, settings or web view data, and no window is closed.'
+Write-Host 'Written to: this checkout, the temporary folder and cargo''s library folder.'
+if ($Sample) {
+    Write-Host ''
+    Write-Host 'SAMPLE RUN: very few samples. NO FIGURE FROM IT COUNTS, and nothing in it is a pass or a miss.'
+} elseif ($Rehearsal) {
+    Write-Host 'REHEARSAL: the computer is not checked. No figure from it is a gate figure.'
+}
 
 # ---- Checks that need no build ------------------------------------------------------
 function Need([bool]$Ok, [string]$Sentence) {
@@ -141,7 +155,11 @@ function Test-Scanner {
     try { return [bool](Get-MpComputerStatus).RealTimeProtectionEnabled } catch { return $false }
 }
 Need (Test-Scanner) 'real-time protection is off or cannot be read; turn it on by hand in Windows Security, Virus and threat protection, Manage settings, for the length of the run.'
-Need (@(Get-Process -Name serat -ErrorAction SilentlyContinue).Count -eq 0) 'Serat is running; close it.'
+Need (@(Get-Process -Name serat -ErrorAction SilentlyContinue).Count -eq 0) 'Serat is running; close it yourself when you are ready, then run the same command again. The script closes nothing of yours.'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$asAdministrator = (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+# As administrator WebView2 may ignore the folder it is given and use your own.
+Need (-not $asAdministrator) 'this window runs as administrator; open an ordinary PowerShell window and run the command there.'
 
 New-Item -ItemType Directory -Force -Path $logs, (Join-Path $profileDir 'AppData\Roaming'), (Join-Path $profileDir 'AppData\Local') | Out-Null
 
@@ -241,7 +259,8 @@ if ($wanted.Count -eq 0) {
 $minutes = ($wanted | ForEach-Object { $_.Minutes } | Measure-Object -Sum).Sum
 Write-Host ""
 Write-Host "Parts to run: $(($wanted | ForEach-Object { $_.Name }) -join ', ')"
-Write-Host "About 20 minutes of building the first time, then about $minutes minutes of measuring."
+if ($Sample) { Write-Host 'The times below are for a full run, not for a sample.' }
+Write-Host "About 10 to 20 minutes of building the first time, then about $minutes minutes of measuring."
 Write-Host "Do not use the computer, close the lid or lock the screen until it says Done."
 Write-Host ""
 
@@ -305,6 +324,8 @@ $separate = @{
     USERPROFILE  = $profileDir
     APPDATA      = (Join-Path $profileDir 'AppData\Roaming')
     LOCALAPPDATA = (Join-Path $profileDir 'AppData\Local')
+    # WebView2's own variable, naming the folder Serat would use there anyway.
+    WEBVIEW2_USER_DATA_FOLDER = (Join-Path $profileDir 'AppData\Local\app.serat.desktop')
 }
 $appState = @{ Checked = $false; Problem = $null }
 function Test-SeparateProfile {
@@ -319,16 +340,91 @@ function Test-SeparateProfile {
         $appState.Problem = 'Windows did not give a separate settings folder, so Serat was not started.'
         return
     }
-    # One start that is not measured, so that the new web view folder exists as it would
-    # on a computer where Serat has run before.
-    $webview = Join-Path $separate.LOCALAPPDATA 'app.serat.desktop'
-    if (-not (Test-Path $webview)) {
-        Write-Host '    first start of Serat in its own folder (not measured)'
-        $vault = Join-Path $root 'bench\vaults\vault-20k'
-        $null = Invoke-Program $env:SERAT_BIN @('--vault', "`"$vault`"", '--exit-after-ready') 'warm-up' $separate
-        if (-not (Test-Path $webview)) {
-            $appState.Problem = 'Serat did not use the separate folder, so its parts were not run.'
+    # One start that is not measured. It proves that Serat reads the settings folder it was
+    # given: a settings file there that cannot be read makes Serat keep a copy beside it.
+    # A start with --exit-after-ready writes no settings. It also makes the new web view
+    # folder, as on a computer where Serat has run before.
+    $settings = Join-Path $separate.APPDATA 'Serat\settings.toml'
+    $kept = "$settings.bad"
+    New-Item -ItemType Directory -Force -Path (Split-Path $settings) | Out-Null
+    Remove-Item -Force -ErrorAction SilentlyContinue $settings, $kept
+    [IO.File]::WriteAllText($settings, 'probe = [ not toml')
+    Write-Host '    first start of Serat in its own folder (not measured)'
+    $vault = Join-Path $root 'bench\vaults\vault-20k'
+    $null = Invoke-Program $env:SERAT_BIN @('--vault', "`"$vault`"", '--exit-after-ready') 'warm-up' $separate
+    if (-not (Test-Path $kept)) {
+        $appState.Problem = 'Serat did not read the settings folder it was given, so its parts were not run.'
+    }
+    Remove-Item -Force -ErrorAction SilentlyContinue $settings, $kept
+}
+
+# ---- What a part's run says --------------------------------------------------------
+# The harness's own words and exit code, sorted into: within the limit, missed, undecided,
+# could not measure, not valid, reported only. Nothing here changes a verdict.
+function Get-Outcome($Part, $Run, $Figures) {
+    $out = @($Run.Out)
+    $all = @($Run.Out) + @($Run.Err)
+    if ($Run.Code -eq 3) { return 'COULD NOT MEASURE: Serat was not found' }
+    if ($Part.Exe -like 'prf*') {
+        $words = @($out | Where-Object { $_ -cmatch '^(PASS|FAIL|INDETERMINATE|REPORTED|REPORT-ONLY)\s' } | ForEach-Object { ($_ -split '\s+')[0] })
+        if ($Run.Code -eq 0) {
+            if ($words -contains 'PASS') { return 'within the limit' }
+            if ($words.Count -gt 0) { return 'reported, not judged' }
+            return 'COULD NOT MEASURE: exit 0 and no verdict line'
         }
+        if ($words -contains 'INDETERMINATE') { return 'UNDECIDED: the samples fall on both sides of the limit' }
+        if ($words -contains 'FAIL') {
+            $why = @($Figures | Where-Object { $_.PSObject.Properties['degraded'] -and $_.degraded } | ForEach-Object { $_.degraded })
+            if ($why.Count -gt 0) { return "NOT VALID: $($why -join '; ')" }
+            return 'MISSED the limit'
+        }
+        return "COULD NOT MEASURE: exit $($Run.Code)"
+    }
+    if ($Run.Code -eq 0) {
+        if (-not $Part.Judged) { return 'reported, not judged' }
+        if (@($out | Where-Object { $_ -match 'report-only here' }).Count -gt 0) { return 'reported, not judged here (not gate eligible)' }
+        return 'within the limit'
+    }
+    # p1-external-change exits 1 for a miss and 2 when it cannot measure. The others say it.
+    if ($Part.Name -eq 'external-change' -and $Run.Code -eq 1) { return 'MISSED the limit' }
+    if (@($all | Where-Object { $_ -match '\(--assert\)|gated shapes over|over 100ms:' }).Count -gt 0) { return 'MISSED the limit' }
+    return "COULD NOT MEASURE: exit $($Run.Code)"
+}
+
+# The main figures of a part, for the console: times and limits, no paths.
+function Get-Main($Part, $Run, $Figures) {
+    $lines = @()
+    $out = @($Run.Out)
+    if ($Part.Exe -like 'prf*') {
+        foreach ($f in @($Figures | Where-Object { $_.PSObject.Properties['value_ms'] })) {
+            $lines += "$($f.budget_id): $($f.statistic) $($f.value_ms) ms, max $($f.max_ms) ms, limit $($f.limit_ms) ms, n=$($f.samples_n)"
+        }
+        for ($i = 0; $i -lt $out.Count; $i++) {
+            if ($out[$i] -match 'scale independence') { $lines += $out[$i..([math]::Min($i + 3, $out.Count - 1))] }
+        }
+    } elseif ($Part.Name -eq 'query-shapes') {
+        $lines += @($out | Where-Object { $_ -match '\sp95\s+[\d.]+ ms' } |
+            Sort-Object { [double][regex]::Match($_, 'p95\s+([\d.]+)').Groups[1].Value } -Descending | Select-Object -First 5)
+        $lines += @($out | Where-Object { $_ -match '^NFR-PRF-05:' })
+    } elseif ($Part.Name -eq 'read-paths') {
+        for ($i = 1; $i -lt $out.Count; $i++) {
+            if ($out[$i] -match 'p50 .* p95 .* max ') { $lines += "$($out[$i - 1].Trim()): $($out[$i].Trim())" }
+        }
+    } else {
+        $pattern = switch -Wildcard ($Part.Name) {
+            'external-change' { '^(single|batch): p95|^write to visible' }
+            'file-tree' { 'p95 .* max|Rust-side lower bound' }
+            'switcher-*' { 'own row|keystroke 3|(default|heading) mode .* max' }
+            'range-scan' { 'p95 .*limit' }
+            default { 'p95 with the index|^condition 4' }
+        }
+        $lines += @($out | Where-Object { $_ -match $pattern })
+    }
+    foreach ($line in @($lines | Select-Object -First 14)) {
+        $line = Hide-Personal $line
+        if ($Sample) { $line = $line -creplace '\b(PASS|FAIL|INDETERMINATE|REPORTED|REPORT-ONLY|MISS|OVER)\b', '-' -replace ': within\b', ':' }
+        if ($line.Length -gt 220) { $line = $line.Substring(0, 220) + '...' }
+        $line
     }
 }
 
@@ -347,6 +443,7 @@ foreach ($part in $wanted) {
         $arguments = [string[]]$(if ($part.Name -eq 'external-change') { $part.Few } else { $part.Arguments + $part.Few })
     }
     $status = 'not run'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     $attempt = [ordered]@{ started_utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm'); arguments = $arguments }
     try {
         if ($part.Vault) {
@@ -376,14 +473,17 @@ foreach ($part in $wanted) {
             ForEach-Object { Hide-Personal ([IO.File]::ReadAllText($_.FullName)) | ConvertFrom-Json })
         $attempt.figures = $figures
         $attempt.output = [string[]](Get-Last $run.Out 400)
-        if ($run.Code -ne 0) { $attempt.errors = [string[]](Get-Last $run.Err 25) }
-        if ($run.Code -eq 3) {
-            $attempt.verdict = 'not run: the harness did not find Serat'
+        $outcome = Get-Outcome $part $run $figures
+        $measured = -not $outcome.StartsWith('COULD NOT MEASURE')
+        $attempt.main = [string[]]@(Get-Main $part $run $figures)
+        if ($Sample) {
+            $attempt.verdict = if ($measured) { 'sample: ran' } else { "sample: $outcome" }
         } else {
+            $attempt.verdict = "$outcome (harness exit $($run.Code))"
+        }
+        if (-not $measured -or ($run.Code -ne 0 -and -not $Sample)) { $attempt.errors = [string[]](Get-Last $run.Err 25) }
+        if ($measured) {
             $status = 'measured'
-            $attempt.verdict = if ($run.Code -ne 0) { 'FAILED: over a limit, or the harness could not measure (see errors)' }
-                elseif (-not $part.Judged) { 'reported, not judged' }
-                else { 'the harness exited 0' }
             if (-not $Rehearsal -and -not ($after.Eligible -and $after.Mains)) {
                 $attempt.verdict += '; CONDITIONS CHANGED during the part, not a gate figure'
                 $status = 'not run'
@@ -396,8 +496,10 @@ foreach ($part in $wanted) {
         name = $part.Name; gate = $part.Gate; requirements = $part.Ids; status = $status
         attempts = @($attempts) + $attempt
     }
+    $attempt.minutes = [math]::Round($clock.Elapsed.TotalMinutes, 1)
     Save-Result
-    Write-Host "    $($attempt.verdict)"
+    Write-Host "    $($attempt.verdict), took $($attempt.minutes) min"
+    if ($attempt.Contains('main')) { $attempt.main | ForEach-Object { Write-Host "      $_" } }
     if ($attempt.Contains('errors')) { $attempt.errors | Select-Object -Last 5 | ForEach-Object { Write-Host "      $_" } }
 }
 

@@ -14,7 +14,7 @@ when you are asked to, with the commit you are given.
    settings. The script does not do this and needs no administrator rights.
 3. Close Serat and other programs. Pause anything that syncs, updates or compiles.
 4. Keep at least 20 GB free on the drive that holds the Serat folder.
-5. Set aside about two hours. About 20 minutes of that is building, the rest is measuring
+5. Set aside about two hours. About 10 to 20 minutes of that is building, the rest is measuring
    (an estimate: the script has not yet run on this computer). Do not use the computer, close
    the lid or lock the screen. Windows of Serat open and close by themselves.
 
@@ -33,8 +33,19 @@ powershell -ExecutionPolicy Bypass -File bench\budget\owner-gate-run.ps1 -Commit
 If it says **Stopped:**, do what the sentence says and run the same command again. Finished parts
 are skipped. The same holds after a power cut or Ctrl+C.
 
-A part that says **FAILED** is a finished part: it is not run again by itself. Send the file as it
-is. To run one again when asked, add `-Only <part>`; every attempt stays in the file.
+Each part ends in one of these, with the harness's exit code:
+
+| It says | It means |
+|---|---|
+| within the limit | the harness passed it |
+| MISSED the limit | measured, and over |
+| UNDECIDED | the samples fall on both sides of the limit; not a pass |
+| NOT VALID | measured, but the harness refuses the run, and says why |
+| reported, not judged | no limit is asserted |
+| COULD NOT MEASURE | no figure; the part is run again the next time |
+
+All but the last are finished parts: they are not run again by themselves. Send the file as it is.
+To run one again when asked, add `-Only <part>`; every attempt stays in the file.
 
 ## What to send
 
@@ -46,14 +57,21 @@ folder `bench\out\owner-gate` holds the raw logs, which do name folders: do not 
 Afterwards put real-time protection back as you keep it. `bench\out\owner-gate`, `bench\vaults`
 and `target` may be deleted.
 
-## What the script does with your data
+## What the script touches
 
-- It measures on made-up vaults in `bench\vaults`. It never opens your own vault.
+**Not touched: your own Serat.** Not your vault, not the vault Serat remembers, not your settings,
+not its web view data, and no window of yours is closed. If Serat is running, the script stops and
+asks you to close it yourself.
+
+- It measures on made-up vaults in `bench\vaults`.
 - It starts Serat with a settings folder and a web view folder of its own, inside
-  `bench\out\owner-gate\profile` (by giving Serat another `USERPROFILE`), and checks that this
-  took effect. If it did not, the parts that start Serat are not run.
-- It sends nothing anywhere. Building downloads the Rust libraries it needs.
+  `bench\out\owner-gate\profile` (another `USERPROFILE` and `WEBVIEW2_USER_DATA_FOLDER`, for the
+  started process only). Before the first figure it checks that Serat reads that settings folder.
+  If it does not, the parts that start Serat are not run.
+- It does not run as administrator: WebView2 might then ignore the folder it is given.
+- Written to: this checkout, the temporary folder, and cargo's folder for downloaded libraries.
 - It changes no Windows setting. While it runs it asks Windows to stay awake.
+- It sends nothing anywhere.
 
 ## The parts
 
