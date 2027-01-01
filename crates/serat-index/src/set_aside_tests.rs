@@ -916,3 +916,40 @@ fn an_unstored_note_whose_row_fits_again_leaves_the_list() {
         assert_eq!(f.row("a.md"), Some(row));
     }
 }
+
+/// One batch with two operations on a note: the later one says whether it is unstored.
+#[test]
+fn the_order_in_a_batch_decides_whether_a_note_is_unstored() {
+    let f = Fixture::new();
+    // Refuses the upsert of this size and its row by name, which has the size too.
+    f.refuse(
+        "t_note",
+        "INSERT ON notes",
+        "new.path = 'a.md' AND new.size = 7",
+    );
+    let refused = || {
+        let IndexOp::UpsertNote {
+            mut meta,
+            parsed,
+            unread,
+        } = plain("a.md", 2)
+        else {
+            unreachable!("a note");
+        };
+        meta.size = 7;
+        IndexOp::UpsertNote {
+            meta,
+            parsed,
+            unread,
+        }
+    };
+    f.store([refused(), plain("a.md", 1)])
+        .expect("stored later");
+    assert!(!f.unstored());
+    assert_eq!(f.row("a.md").expect("row").size, 1);
+    f.store([refused(), remove("a.md")]).expect("removed later");
+    assert!(!f.unstored());
+    assert_eq!(f.row("a.md"), None);
+    f.store([plain("a.md", 1), refused()]).expect("set aside");
+    assert!(f.unstored(), "the later one is not there");
+}

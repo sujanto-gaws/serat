@@ -2156,16 +2156,18 @@ fn note_set_aside(session: &mut Session, batch: &[IndexOp], stored: Stored) {
     if unstored.is_empty() && stored.unstored.is_empty() {
         return;
     }
+    // Once and in order: the later of two operations on a path says how it stands.
+    let mut failed = stored.unstored.into_iter().peekable();
     for (place, op) in batch.iter().enumerate() {
-        if stored.left_out.contains(&place) {
-            continue;
-        }
-        unstored.remove(op.path());
-        if let IndexOp::Rename { from, .. } = op {
-            unstored.remove(from);
+        if failed.next_if_eq(&place).is_some() {
+            unstored.insert(op.path().clone());
+        } else if !stored.left_out.contains(&place) {
+            unstored.remove(op.path());
+            if let IndexOp::Rename { from, .. } = op {
+                unstored.remove(from);
+            }
         }
     }
-    unstored.extend(stored.unstored);
     let standing = (!unstored.is_empty()).then_some(IndexCause::Other);
     drop(unstored);
     session.status.trouble(Which::Unstored, standing);

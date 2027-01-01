@@ -35,8 +35,9 @@ pub(crate) struct Stored {
     /// The places in the batch of the operations that did not write what they came to
     /// write, nor a row by name in its stead.
     pub(crate) left_out: Vec<usize>,
-    /// The notes for which not even the row by name could be stored.
-    pub(crate) unstored: Vec<VaultPath>,
+    /// The places in the batch of the notes' operations for which not even the row by
+    /// name could be stored, in order.
+    pub(crate) unstored: Vec<usize>,
     /// A row stayed that may look up to date: the window must not move.
     pub(crate) gap: bool,
     /// How many operations were set aside, and the first of their result codes.
@@ -91,16 +92,16 @@ pub(crate) fn second_pass(
             stored.code = stored.code.or(*code);
         }
         let (instead, note) = match op {
-            IndexOp::UpsertNote { meta, .. } => (Some(row_by_name(meta)), Some(&meta.path)),
+            IndexOp::UpsertNote { meta, .. } => (Some(row_by_name(meta)), true),
             // It is the row by name already.
-            IndexOp::UpsertNotReadable { path, .. } => (None, Some(path)),
+            IndexOp::UpsertNotReadable { .. } => (None, true),
             // A binary without a row is tried in every comparison.
             IndexOp::UpsertAsset { meta } => {
                 let path = meta.path.clone();
-                (Some(IndexOp::Remove { path }), None)
+                (Some(IndexOp::Remove { path }), false)
             }
             // The row at the new path is what the rename most likely fails on.
-            IndexOp::Rename { to, .. } => (Some(IndexOp::Remove { path: to.clone() }), None),
+            IndexOp::Rename { to, .. } => (Some(IndexOp::Remove { path: to.clone() }), false),
             // The row, or its absence, differs from the disk: the comparison finds it.
             IndexOp::Remove { .. }
             | IndexOp::UpsertNotLocal { .. }
@@ -132,7 +133,9 @@ pub(crate) fn second_pass(
         }
         if !replaced {
             stored.gap = true;
-            stored.unstored.extend(note.cloned());
+            if note {
+                stored.unstored.push(place);
+            }
         }
     }
     // From here on no error names an operation, so *Row* counts as *Store*.
