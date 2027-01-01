@@ -436,7 +436,7 @@ Without extracted text the ruled form costs the same as today (98 and 99 ms for 
   - **The race:** 50 heavy rows, and the generation moves after the statement is prepared and before its first step, without an interrupt. The search returns `Superseded` after at most one excerpt, counted by a test hook.
   - The same 50 hits in the same order as with an outer `ORDER BY`, also where ranks are equal.
   - A word typed 20 times gives the same FTS5 query as typed once; `0, 0,` is one term, and `0 "0 0"` is two.
-  - A U+0002 or U+0003 of the note's own, alone and in front of a match, in each of the three sizes: the match is still the one marked.
+  - A U+0002 or U+0003 of the note's own, alone and in front of a match, in both long sizes: the match is still the one marked. Short blocks stay as they are.
   - Two words far apart in a long block: the excerpt shows the place where they stand closest together in 16 words, if there is one, and otherwise the first match.
   - Marks, accents and capitals are as in a short block. A block just under and just over the limit gives the same excerpt for a single match, apart from where the 16 words begin.
   - `p1-read-paths`: `zzrisingword` stays. Three rows join it: 50 windows of `0` cells, a note with a table of 10,000 rows, and one with 80,000. Its comments say that the row measures the choice of the page; they have to name the excerpt.
