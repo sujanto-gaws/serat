@@ -49,7 +49,7 @@ async function mountHost() {
     ],
   });
   await wrapper.vm.$nextTick();
-  return { wrapper, tree: wrapper.getComponent(FileTree), registry };
+  return { wrapper, tree: wrapper.getComponent(FileTree), registry, push: (m: TreeMessage) => push(m) };
 }
 
 beforeEach(() => {
@@ -78,10 +78,10 @@ describe("tree.insertLink", () => {
     await el.trigger("keydown", { key: "ArrowDown" });
     expect(tree.get('[aria-selected="true"]').attributes("data-path")).toBe("b.md");
     await el.trigger("keydown", { key: "L", ctrlKey: true, shiftKey: true });
-    expect(tree.emitted("insert-link")?.[0][0]).toEqual({ path: "b.md", text: "[[b]]" });
+    expect(tree.emitted("insert-link")?.[0][0]).toEqual({ path: "b.md", note: true });
     await el.trigger("keydown", { key: "ArrowDown" });
     await el.trigger("keydown", { key: "L", ctrlKey: true, shiftKey: true });
-    expect(tree.emitted("insert-link")?.[1][0]).toEqual({ path: "pic.png", text: "![[pic.png]]" });
+    expect(tree.emitted("insert-link")?.[1][0]).toEqual({ path: "pic.png", note: false });
     expect(registry.ranked()[0].id).toBe(TREE_INSERT_LINK_ID); // chord presses count as runs
     await el.trigger("keydown", { key: "ArrowUp" });
     expect(registry.setOverride(TREE_INSERT_LINK_ID, "Mod-Alt-j")).toBe(true);
@@ -89,7 +89,7 @@ describe("tree.insertLink", () => {
     await el.trigger("keydown", { key: "L", ctrlKey: true, shiftKey: true });
     expect(tree.emitted("insert-link") ?? []).toHaveLength(2); // old chord: nothing
     await el.trigger("keydown", { key: "j", ctrlKey: true, altKey: true });
-    expect(tree.emitted("insert-link")?.[2][0]).toEqual({ path: "b.md", text: "[[b]]" });
+    expect(tree.emitted("insert-link")?.[2][0]).toEqual({ path: "b.md", note: true });
     wrapper.unmount();
   });
 

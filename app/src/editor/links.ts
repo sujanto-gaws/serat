@@ -15,7 +15,7 @@
 // fragment the user typed after `[[`; decorations are display-only.
 
 import { fieldCompletionSource, fieldCompletionState, tabChip } from "@/fields/completion";
-import { autocompletion, type Completion, type CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
+import { autocompletion, closeCompletion, type Completion, type CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { type EditorState, type Extension, RangeSetBuilder } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
@@ -23,7 +23,9 @@ import type { SyntaxNode } from "@lezer/common";
 
 import type { LinkResolver } from "@/editor/linkResolver";
 import { escapeUntrusted } from "@/refused/refusedText";
-import { closeOfLink } from "@/editor/linkText";
+import { choiceActivity, watchChoice } from "@/editor/linkChoice";
+import { reachOf, type Reaches } from "@/editor/linkReach";
+import { changedLine, listReason, refusalLine } from "@/editor/linkRefusal";
 import {
   hasResolutionEffect,
   innerOfLinkNode,
@@ -34,6 +36,7 @@ import {
   setResolutions,
   type ParsedLink,
 } from "@/editor/linkState";
+import { headingRefusal, linkName, mayPass, writeLink, type LinkFile, type Refusal } from "@/editor/linkText";
 import type { LinkIpcAdapter } from "@/ipc/linkAdapter";
 import { createSwitcherQuerier } from "@/ipc/switcherQuery";
 
@@ -45,6 +48,10 @@ export interface LinkExtensionDeps {
   resolver: LinkResolver;
   /** Vault-relative path of the open note, or null when none is open. */
   getSourcePath(): string | null;
+  /** A line for the status strip: why the chosen entry wrote nothing. */
+  say?(message: string): void;
+  /** Whether something lies over the note, so that nothing is to be written into it. */
+  covered?(): boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -171,6 +178,16 @@ const linkTheme = EditorView.baseTheme({
     textDecoration: "underline dotted",
   },
   ".serat-link-subpath-missing": { textDecoration: "underline dotted" },
+  // A refused entry has two lines and says why on the second, upright and never cut (#436).
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li.serat-completion-refused": { whiteSpace: "normal", textOverflow: "clip" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li.serat-completion-refused:not([aria-selected])": {
+    color: "var(--serat-text-secondary)",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li.serat-completion-refused .cm-completionDetail": {
+    display: "block",
+    margin: "0",
+    fontStyle: "normal",
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -224,18 +241,49 @@ function insertAnchor(view: EditorView, from: number, to: number, text: string):
   insertLinkText(view, from - typed.length, to, `${sign === "^" ? "#^" : sign}${text}`);
 }
 
-/** A bar in a table's row ends the cell, so there it is written `\|`, which every reader takes (#414). A header
- * row typed before its delimiter row exists is no table yet, so an alias there still gets a plain `|` (#436). */
-function barAt(state: EditorState, pos: number): string {
+/** Whether `pos` is in a table's row, where a bar ends the cell. A line that starts with one counts too: a header
+ * row typed before its delimiter row is no table yet, and `\\|` is read the same outside a table (#414, #436). */
+function inTableRow(state: EditorState, pos: number): boolean {
+  if (/^[ \t]*(?:>[ \t]*)*\|/.test(state.doc.lineAt(pos).text)) return true;
   const tree = ensureSyntaxTree(state, pos, 50) ?? syntaxTree(state);
   for (let node: SyntaxNode | null = tree.resolveInner(pos, -1); node; node = node.parent) {
-    if (node.name === "Table") return "\\|";
+    if (node.name === "Table") return true;
   }
-  return "|";
+  return false;
 }
 
-/** Whether `text`, written between the brackets, is read as one link whole: a `[` or a `]]` in it is not. */
-const writable = (text: string): boolean => closeOfLink(`${text}]]`, 0) === text.length;
+/** An entry that cannot be written (ui/screens/editor.md, *A link that cannot be written*): it keeps its place,
+ * says why, and choosing it closes the list and writes nothing. */
+function refusedOption(deps: LinkExtensionDeps, label: string, boost: number, refused: Refusal, name: string): Completion {
+  return {
+    label,
+    detail: `cannot be linked: ${listReason(refused)}`,
+    type: REFUSED,
+    boost,
+    apply: (view) => {
+      closeCompletion(view); // no edit closes it
+      deps.say?.(refusalLine(refused, name));
+    },
+  };
+}
+const REFUSED = "serat-refused";
+
+/**
+ * An entry the index did not confirm, for a reason that may pass: choosing it closes the list at once and asks
+ * again. It is written only if the person has done nothing meanwhile.
+ */
+async function askAgain(deps: LinkExtensionDeps, view: EditorView, file: LinkFile, from: number, to: number, alias?: string): Promise<void> {
+  closeCompletion(view);
+  const source = deps.getSourcePath()!;
+  const since = watchChoice(view, () => deps.getSourcePath() !== source || deps.covered?.() === true);
+  const [reaches] = await reachOf(deps.resolver, source, [file]);
+  const happened = since();
+  if (happened === "moved on") return;
+  const link = writeLink(file, alias === undefined ? {} : { alias, inTable: inTableRow(view.state, from) }, reaches);
+  if ("refused" in link) deps.say?.(refusalLine(link.refused, linkName(file)));
+  else if (happened === "outside") deps.say?.(changedLine(linkName(file)));
+  else insertLinkText(view, from, to, link.inner);
+}
 
 /** Prefix matches first, then substring matches, each in document order; case-insensitive. */
 export function rankAnchors(candidates: readonly string[], query: string): string[] {
@@ -271,21 +319,29 @@ export function makeLinkCompletionSource(deps: LinkExtensionDeps): CompletionSou
       }
       if (context.aborted || results === null) return null; // a newer keystroke wins; discarded = superseded, ignore
       const names = results.corpus === "tree" ? " · file names only" : "";
-      // A name with a `[` in it cannot be linked: what would be written is not read as a link.
-      const items = results.items.filter(
-        (item) => writable(item.link_text) && (item.matched !== "alias" || writable(item.candidate)),
-      );
+      const items = results.items;
+      const files = items.map((item): LinkFile => ({ path: item.path, note: /\.md$/i.test(item.path), first: item.link_text }));
+      // Which form of each link reaches its file, asked before the list is shown.
+      const reaches: Reaches[] = source ? await reachOf(deps.resolver, source, files) : files.map(() => () => true);
+      if (context.aborted) return null;
       const total = items.length;
       const options: Completion[] = items.map((item, index) => {
         const isAlias = item.matched === "alias";
+        const file = files[index]!;
+        const boost = total - index; // keep the server's ranking
+        const written = writeLink(file, {}, reaches[index]);
+        const unconfirmed = "refused" in written && mayPass(written.refused);
+        if ("refused" in written && !unconfirmed) return refusedOption(deps, item.candidate, boost, written.refused, linkName(file));
         return {
           label: item.candidate,
           detail: (isAlias ? `alias → ${item.title ?? item.path}` : item.path) + names,
           type: "text",
-          boost: total - index, // keep the server's ranking
+          boost,
           apply: (view, _completion, from, to) => {
-            const alias = isAlias ? `${barAt(view.state, from)}${item.candidate}` : "";
-            insertLinkText(view, from, to, `${item.link_text}${alias}`);
+            if (unconfirmed) return void askAgain(deps, view, file, from, to, isAlias ? item.candidate : undefined);
+            const place = isAlias ? { alias: item.candidate, inTable: inTableRow(view.state, from) } : {};
+            const link = writeLink(file, place, reaches[index]);
+            if ("inner" in link) insertLinkText(view, from, to, link.inner);
           },
         };
       });
@@ -309,17 +365,23 @@ export function makeLinkCompletionSource(deps: LinkExtensionDeps): CompletionSou
     }
     if (context.aborted || anchors.kind !== "ready") return null;
     const pool = mode.kind === "heading" ? anchors.value.headings : anchors.value.block_ids;
-    const ranked = rankAnchors(pool, mode.query).filter((a) => writable(a) && !/[|\n]/.test(a));
+    const ranked = rankAnchors(pool, mode.query).filter((a) => !a.includes("\n"));
     const total = ranked.length;
     return {
       from: mode.from,
       filter: false,
-      options: ranked.map((text, index) => ({
-        label: mode.kind === "block" ? `^${text}` : text,
-        type: mode.kind === "heading" ? "keyword" : "variable",
-        boost: total - index,
-        apply: (view, _c, from, to) => insertAnchor(view, from, to, text),
-      })),
+      options: ranked.map((text, index): Completion => {
+        const label = mode.kind === "block" ? `^${text}` : text;
+        // A block id has only letters, digits and `-`, and can always be written.
+        const refused = mode.kind === "heading" ? headingRefusal(text) : null;
+        if (refused) return refusedOption(deps, label, total - index, refused, text);
+        return {
+          label,
+          type: mode.kind === "heading" ? "keyword" : "variable",
+          boost: total - index,
+          apply: (view, _c, from, to) => insertAnchor(view, from, to, text),
+        };
+      }),
     };
   };
 }
@@ -342,6 +404,7 @@ const fieldPopupTheme = EditorView.baseTheme({
 export function linkExtensions(deps: LinkExtensionDeps): Extension[] {
   return [
     resolutionsField,
+    choiceActivity,
     makeLinksPlugin(deps),
     linkTheme,
     fieldPopupTheme,
@@ -353,7 +416,7 @@ export function linkExtensions(deps: LinkExtensionDeps): Extension[] {
       defaultKeymap: false,
       icons: false,
       addToOptions: [{ render: tabChip, position: 90 }],
-      optionClass: (completion) => ("seratField" in completion ? "serat-field-option" : ""),
+      optionClass: (option) => ("seratField" in option ? "serat-field-option" : option.type === REFUSED ? "serat-completion-refused" : ""),
     }),
     fieldCompletionState,
   ];

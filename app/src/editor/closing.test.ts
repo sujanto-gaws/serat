@@ -316,3 +316,129 @@ describe("app://closing: answered whatever vault it names", () => {
     wrapper.unmount();
   });
 });
+
+describe("#436: Insert link while the index is asked", () => {
+  it("writes nothing into a note opened meanwhile", async () => {
+    const answer = deferred<Array<{ target: string; path: string; subpath_found: null; via: "index" }>>();
+    const { wrapper, view, api } = harness();
+    const { linkIpc } = wrapper.props() as { linkIpc: LinkIpcAdapter };
+    vi.mocked(linkIpc.resolveLinks).mockReturnValueOnce(answer.promise);
+    await api.loadNote("first\n", "a.md", "h0");
+    const insert = (wrapper.vm as unknown as { insertLink(f: { path: string; note: boolean }): Promise<unknown> }).insertLink;
+    const pending = insert({ path: "b.md", note: true });
+    await api.loadNote("second\n", "c.md", "h1");
+    answer.resolve([{ target: "b", path: "b.md", subpath_found: null, via: "index" }]);
+    expect(await pending).toBeNull();
+    expect(view.state.doc.toString()).toBe("second\n");
+    vi.mocked(linkIpc.resolveLinks).mockResolvedValueOnce([{ target: "b", path: "b.md", subpath_found: null, via: "index" }]);
+    await insert({ path: "b.md", note: true }); // asked from the note now open
+    expect(view.state.doc.toString()).toBe("[[b]]second\n");
+  });
+});
+
+describe("#436 round 2: what Insert link and a drop write after waiting", () => {
+  type Answer = Array<{ target: string; path: string | null; subpath_found: null; via: "index" | "tree" }>;
+  type Ins = (f: { path: string; note: boolean }) => Promise<unknown>;
+  const answers = (paths: Record<string, string>, via: "index" | "tree" = "index") => async ({ targets }: { targets: string[] }): Promise<Answer> =>
+    targets.map((target) => ({ target, path: paths[target] ?? null, subpath_found: null, via }));
+
+  async function waiting(overrides: Partial<EditorIpcAdapter> = {}) {
+    const answer = deferred<Answer>();
+    const h = harness(overrides, { vaultId: "vA" });
+    const { linkIpc } = h.wrapper.props() as unknown as { linkIpc: LinkIpcAdapter };
+    vi.mocked(linkIpc.resolveLinks).mockReturnValueOnce(answer.promise);
+    await h.api.loadNote("one two three", "a.md", "h0");
+    const insert = (h.wrapper.vm as unknown as { insertLink: Ins }).insertLink;
+    const pending = insert({ path: "b.md", note: true });
+    const arrive = async (path: string | null = "b.md") => {
+      answer.resolve([{ target: "b", path, subpath_found: null, via: "index" }]);
+      return pending;
+    };
+    return { ...h, linkIpc, insert, arrive };
+  }
+
+  it.each([
+    ["selected text", (view: EditorView) => view.dispatch({ selection: { anchor: 4, head: 13 } })],
+    ["moved the caret", (view: EditorView) => view.dispatch({ selection: { anchor: 3 } })],
+    ["typed", (view: EditorView) => view.dispatch({ changes: { from: 13, insert: "!" }, userEvent: "input.type" })],
+  ])("nothing, and no line, when the person %s meanwhile", async (_, act) => {
+    const { view, arrive } = await waiting();
+    act(view);
+    const text = view.state.doc.toString();
+    expect(await arrive()).toBeNull();
+    expect(view.state.doc.toString()).toBe(text);
+  });
+
+  it.each([
+    ["b.md", "\u201Cb\u201D was not linked: the note changed meanwhile. Choose it again."],
+    [null, "\u201Cb\u201D was not linked: Serat could not check where the link would lead. Try again."],
+  ])("after a merge from disk alone, nothing, and a line (answer %s)", async (path, line) => {
+    let outside: (c: ExternalChange) => void = () => undefined;
+    const { view, arrive } = await waiting({
+      onExternalChange: vi.fn(async (h: (c: ExternalChange) => void) => {
+        outside = h;
+        return () => undefined;
+      }),
+    });
+    const end = { line: 0, col: 13 };
+    outside({ kind: "changed", vault_id: "vA", path: "a.md", base_hash: "h0", new_hash: "h2", edits: [{ from: end, to: end, insert: " four" }], whole: false });
+    await flush();
+    expect(view.state.doc.toString()).toBe("one two three four");
+    expect(await arrive(path)).toBe(line);
+    expect(view.state.doc.toString()).toBe("one two three four");
+  });
+
+  it("asks the new vault, and keeps no answer across the switch", async () => {
+    const h = harness({}, { vaultId: "vA" });
+    const { linkIpc } = h.wrapper.props() as unknown as { linkIpc: LinkIpcAdapter };
+    const insert = (h.wrapper.vm as unknown as { insertLink: Ins }).insertLink;
+    vi.mocked(linkIpc.resolveLinks).mockImplementation(answers({ n: "d/n.md" }));
+    await h.api.loadNote("A", "README.md", "h0");
+    await insert({ path: "d/n.md", note: true });
+    expect(h.view.state.doc.toString()).toBe("[[n]]A");
+    await h.wrapper.setProps({ vaultId: "vB" });
+    vi.mocked(linkIpc.resolveLinks).mockImplementation(answers({ n: "n.md", "d/n": "d/n.md" }));
+    (h.wrapper.vm as unknown as { closeNote(): void }).closeNote(); // as a vault switch does
+    await h.api.loadNote("B", "README.md", "h9");
+    await insert({ path: "d/n.md", note: true });
+    expect(h.view.state.doc.toString()).toBe("[[d/n]]B");
+  });
+
+  it("writes the whole path from the tree, and the short form as soon as the index answers", async () => {
+    const h = harness();
+    const { linkIpc } = h.wrapper.props() as unknown as { linkIpc: LinkIpcAdapter };
+    const insert = (h.wrapper.vm as unknown as { insertLink: Ins }).insertLink;
+    vi.mocked(linkIpc.resolveLinks).mockImplementation(answers({ "c.pdf": "c.pdf.md", "c.pdf.md": "c.pdf.md" }, "tree"));
+    await h.api.loadNote("", "a.md", "h0");
+    await insert({ path: "c.pdf.md", note: true });
+    expect(h.view.state.doc.toString()).toBe("[[c.pdf.md]]");
+    vi.mocked(linkIpc.resolveLinks).mockImplementation(answers({ "c.pdf": "c.pdf", "c.pdf.md": "c.pdf.md" }));
+    await insert({ path: "c.pdf.md", note: true }); // no `index://changed` has come
+    expect(h.view.state.doc.toString()).toBe("[[c.pdf.md]][[c.pdf.md]]");
+  });
+
+  it.each(["null", "[]", "3", '{"path":""}', "{"])("a drop carrying %s does nothing and throws nothing", async (carried) => {
+    const h = harness();
+    await h.api.loadNote("one", "a.md", "h0");
+    const errors: unknown[] = [];
+    const caught = (event: ErrorEvent) => void errors.push(event.error);
+    window.addEventListener("error", caught);
+    drop(h.view, carried);
+    window.removeEventListener("error", caught);
+    expect(errors).toEqual([]);
+    expect(h.wrapper.emitted("drop-file")).toBeUndefined();
+  });
+
+  it("a drop with no note open is handed on, so that the reason is said", () => {
+    const h = harness();
+    drop(h.view, JSON.stringify({ path: "b.md", note: true }));
+    expect(h.wrapper.emitted("drop-file")).toEqual([[{ path: "b.md", note: true }]]);
+  });
+
+  function drop(view: EditorView, carried: string): void {
+    vi.spyOn(view, "posAtCoords").mockReturnValue(0 as never);
+    const event = new MouseEvent("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: { getData: () => carried, files: [] } });
+    view.contentDOM.dispatchEvent(event);
+  }
+});
