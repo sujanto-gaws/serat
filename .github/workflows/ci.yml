@@ -282,7 +282,10 @@ jobs:
           echo "RESULT: $(csrutil status)"
       # One test for each probe, one after the other. A release build, because probe 6
       # fills 2 GiB.
+      # Each probe has an end of its own; this one is for the harness, and leaves the job
+      # time to upload what there is.
       - name: macOS probes
+        timeout-minutes: 75
         env:
           SERAT_PROBE_OUT: ${{ github.workspace }}/probe-out
         run: cargo test --release -p serat-extract-worker --test macos_probes -- --ignored --nocapture --test-threads=1

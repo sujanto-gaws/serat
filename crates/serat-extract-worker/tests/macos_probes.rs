@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use chain::{DRAFT, LONG, Waiting, command, confined, profile, run, spike, starts};
+use chain::{DRAFT, LONG, Waiting, bounded, command, confined, profile, run, spike, starts};
 use left::{Swept, sweep};
 use lines::without_each;
 use rustix::io::{FdFlags, fcntl_setfd};
@@ -42,6 +42,10 @@ use serat_extract_worker::contract::Limits;
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p00_the_draft_profile_starts_a_rust_program() {
+    bounded("probe0", minutes(10), probe0);
+}
+
+fn probe0() {
     let found = profile();
     for (rule, allowed) in &found.added {
         println!("RESULT: probe0 needs {rule} (section 1 allows it: {allowed})");
@@ -58,16 +62,13 @@ fn p00_the_draft_profile_starts_a_rust_program() {
         // What the system says it denied.
         let loud = DRAFT.replace("(deny default (with no-log))", "(deny default)");
         println!("RESULT: probe0 loud: {:?}", starts(&loud));
-        let log = Command::new("/usr/bin/log")
-            .args(["show", "--last", "1m", "--style", "compact", "--predicate"])
-            .arg("sender == \"Sandbox\"")
-            .output();
-        if let Ok(log) = log {
-            let text = String::from_utf8_lossy(&log.stdout);
-            let lines: Vec<&str> = text.lines().filter(|l| l.contains("spike")).collect();
-            for line in &lines[lines.len().saturating_sub(30)..] {
-                println!("RESULT: probe0 log: {line}");
-            }
+        let mut log = Command::new("/usr/bin/log");
+        log.args(["show", "--last", "1m", "--style", "compact", "--predicate"])
+            .arg("sender == \"Sandbox\"");
+        let log = run(log, b"", LONG);
+        let lines: Vec<&str> = log.stdout.lines().filter(|l| l.contains("spike")).collect();
+        for line in &lines[lines.len().saturating_sub(30)..] {
+            println!("RESULT: probe0 log: {line}");
         }
     }
     if !found.starts || !found.added.is_empty() {
@@ -83,25 +84,45 @@ fn p00_the_draft_profile_starts_a_rust_program() {
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p01_network() {
+    bounded("probe1", minutes(8), probe1);
+}
+
+fn probe1() {
     refusals::network();
 }
 
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p02_network_through_another_program() {
+    bounded("probe2", minutes(3), probe2);
+}
+
+fn probe2() {
     refusals::curl();
 }
 
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p03_files() {
+    bounded("probe3", minutes(10), probe3);
+}
+
+fn probe3() {
     refusals::files();
 }
 
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p04_programs_and_the_duplicate() {
+    bounded("probe4", minutes(5), probe4);
+}
+
+fn probe4() {
     refusals::programs();
+}
+
+const fn minutes(n: u64) -> Duration {
+    Duration::from_secs(n * 60)
 }
 
 // ---- 6: memory ----
@@ -152,6 +173,10 @@ fn measured(left: &mut Swept, confine: bool, op: &[&str]) -> Measured {
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p06_memory() {
+    bounded("probe6", minutes(15), probe6);
+}
+
+fn probe6() {
     let limit = Limits::default().memory_bytes;
     let allowed = limit + (512 << 20);
     let ceiling = 2u64 << 30;
@@ -198,8 +223,10 @@ fn p06_memory() {
         let judged = given.max(footprint);
         check(
             format!(
-                "{size} bytes, fallible: given {given}, peak footprint {footprint}, exit {:?}, at most {allowed}",
-                out.code
+                "{size} bytes, fallible: given {given}, peak footprint {footprint}, exit {:?} signal {:?}, at most {allowed}, it wrote {:?}",
+                out.code,
+                out.signal,
+                before_time(&out.stderr)
             ),
             out.code == Some(0) && given > 0 && given < ceiling && judged <= allowed,
         );
@@ -237,12 +264,31 @@ fn p06_memory() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// What the program wrote to stderr, without the figures of `/usr/bin/time`, which begin
+/// with the line of the seconds.
+fn before_time(stderr: &str) -> String {
+    let lines = stderr.lines();
+    let own = lines.take_while(|l| !(l.contains(" real ") && l.contains(" sys")));
+    own.collect::<Vec<_>>().join(" | ")
+}
+
 // ---- 7b: the CPU limit ----
 
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p07b_the_cpu_limit_ends_a_worker() {
-    let control = Waiting::start(command(Some(confined()), &spike(), &["mac", "spin"]), b"");
+    bounded("probe7b", minutes(4), probe7b);
+}
+
+fn probe7b() {
+    let control = Waiting::start(
+        command(
+            Some(confined()),
+            &spike(),
+            &["mac", "limits=cpu", "cpu=120", "spin"],
+        ),
+        b"",
+    );
     let mut control = control.expect("the control starts");
     thread::sleep(Duration::from_secs(15));
     let alive = control.alive();
@@ -260,6 +306,10 @@ fn p07b_the_cpu_limit_ends_a_worker() {
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p08_crash_reports() {
+    bounded("probe8", minutes(35), probe8);
+}
+
+fn probe8() {
     crashes::crash_reports();
 }
 
@@ -269,9 +319,9 @@ const EVERYTHING: &str = "(version 1)(allow default)";
 const STARTS: usize = 1000;
 
 fn descriptors() -> usize {
-    let mut command = command(Some(EVERYTHING), &spike(), &["mac", "fds"]);
-    let out = command.output().expect("start");
-    String::from_utf8_lossy(&out.stdout)
+    let command = command(Some(EVERYTHING), &spike(), &["mac", "fds"]);
+    let out = run(command, b"", LONG);
+    out.stdout
         .strip_prefix("fds ")
         .expect("a list of descriptors")
         .split_whitespace()
@@ -321,11 +371,10 @@ fn leaks_under_load(usual: usize, gap: bool) -> usize {
 }
 
 fn lsof(pid: u32) -> Vec<u32> {
-    let out = Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-a", "-p", &pid.to_string(), "-F", "f"])
-        .output()
-        .expect("lsof");
-    String::from_utf8_lossy(&out.stdout)
+    let mut lsof = Command::new("/usr/sbin/lsof");
+    lsof.args(["-nP", "-a", "-p", &pid.to_string(), "-F", "f"]);
+    run(lsof, b"", LONG)
+        .stdout
         .lines()
         .filter_map(|l| l.strip_prefix('f')?.parse().ok())
         .collect()
@@ -334,6 +383,10 @@ fn lsof(pid: u32) -> Vec<u32> {
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p09_the_chain_keeps_the_process_and_hands_on_no_descriptor() {
+    bounded("probe9", minutes(15), probe9);
+}
+
+fn probe9() {
     let out = run(
         command(Some(confined()), &spike(), &["mac", "pid"]),
         b"",
@@ -421,6 +474,10 @@ fn behaviour(program: &Path, profile: &str) -> (bool, String, Option<i32>) {
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p10_which_lines_of_the_profile_are_needed() {
+    bounded("probe10", minutes(15), probe10);
+}
+
+fn probe10() {
     let left = Swept::new("sp10");
     let full = behaviour(&left.copy.0, confined());
     println!("RESULT: probe10 with every line: {full:?}");
@@ -447,11 +504,19 @@ fn p10_which_lines_of_the_profile_are_needed() {
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p12_system_services() {
+    bounded("probe12", minutes(5), probe12);
+}
+
+fn probe12() {
     refusals::system_services();
 }
 
 #[test]
 #[ignore = "macos-machine-checks"]
 fn p13_signals_and_system_values() {
+    bounded("probe13", minutes(5), probe13);
+}
+
+fn probe13() {
     refusals::signals_and_sysctl();
 }

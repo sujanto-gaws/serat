@@ -4,7 +4,7 @@ use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::chain::{LONG, Waiting, command, confined, kill, random, run};
+use super::chain::{LONG, Waiting, command, confined, random, run};
 use super::left::{ProbeCopy, all, delete, file_name, pid_of};
 use super::report::{Hit, prove, search};
 
@@ -92,6 +92,9 @@ fn end_from_outside(confine: bool) -> (Vec<u8>, Option<String>) {
     let mut args = vec!["mac"];
     if confine {
         args.push("limits=all");
+    } else {
+        // It loops; if the job loses it, it ends by itself.
+        args.extend(["limits=cpu", "cpu=60"]);
     }
     args.extend(["crash", "loop"]);
     let profile = confine.then(confined);
@@ -100,8 +103,10 @@ fn end_from_outside(confine: bool) -> (Vec<u8>, Option<String>) {
         Ok(mut waiting) => {
             thread::sleep(Duration::from_millis(200));
             let pid = waiting.0.id();
-            kill("SEGV", &pid.to_string());
-            drop(waiting.0.wait());
+            let signal = waiting.end_by("SEGV");
+            println!(
+                "RESULT: probe8 the looping program ended by signal {signal:?} (SIGSEGV is 11)"
+            );
             report_of(copy.name(), pid, Duration::from_secs(60))
         }
         Err(e) => {

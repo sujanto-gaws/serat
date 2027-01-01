@@ -3,6 +3,7 @@
 //! It sets the limits it is asked for, tries one thing and says what answered, with the
 //! error's number. `tests/macos_probes.rs` judges. Nothing here ships.
 
+use std::fmt::Write as _;
 use std::hint::black_box;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
@@ -240,6 +241,10 @@ fn fill(form: &str, size: u64, stop_at: u64) -> ExitCode {
     let mut held: Vec<Vec<u8>> = Vec::new();
     let mut given = 0u64;
     let mut seed = 0x2545_f491_4f6c_dd1d;
+    // Nothing is allocated once a block has been refused: the line's room, and the
+    // buffer of stdout, are made now.
+    let mut line = String::with_capacity(64);
+    let _ = say("filling");
     while given < stop_at {
         let mut next = Vec::new();
         if fallible {
@@ -257,9 +262,11 @@ fn fill(form: &str, size: u64, stop_at: u64) -> ExitCode {
     }
     let total = given + (held.len() * size_of::<Vec<u8>>()) as u64;
     black_box(&held);
-    // Room to say it in.
-    held.truncate(held.len() / 2);
-    say(&format!("given {total}"))
+    held.clear();
+    // Unbuffered and without allocating, so it is there whatever comes next.
+    eprintln!("the loop ended with {total} bytes");
+    let _ = write!(line, "given {total}");
+    say(&line)
 }
 
 /// Recurses until the stack is used up, with a copy of `held` in every frame.

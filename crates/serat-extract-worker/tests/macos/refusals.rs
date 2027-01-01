@@ -290,6 +290,8 @@ pub fn curl() {
                     continue;
                 };
                 drop(stream.set_nonblocking(false));
+                drop(stream.set_read_timeout(Some(Duration::from_secs(5))));
+                drop(stream.set_write_timeout(Some(Duration::from_secs(5))));
                 if stream.read(&mut [0; 1024]).is_ok_and(|n| n > 0) {
                     requests.fetch_add(1, Ordering::SeqCst);
                 }
@@ -485,11 +487,9 @@ pub fn system_services() {
             thread::sleep(Duration::from_millis(200));
         }
         let appeared = made.exists();
-        drop(
-            Command::new("/bin/launchctl")
-                .args(["remove", &label])
-                .output(),
-        );
+        let mut remove = Command::new("/bin/launchctl");
+        remove.args(["remove", &label]);
+        run(remove, b"", LONG);
         drop(fs::remove_file(&made));
         (appeared, out.line())
     };

@@ -6,8 +6,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -61,6 +61,49 @@ impl Out {
     }
 }
 
+/// The process groups started and not yet seen to end, for the watchdog to kill.
+static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn running(pid: u32) {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+}
+
+fn ended(pid: u32) {
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    running.retain(|&p| p != pid);
+}
+
+/// One probe with an end of its own: past `limit` it fails under its name, what it
+/// started is killed, and the run goes on with the next.
+pub fn bounded(name: &str, limit: Duration, probe: impl FnOnce() + Send + 'static) {
+    println!("RESULT: {name} begins, with {} s", limit.as_secs());
+    let (done, wait) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        probe();
+        let _ = done.send(());
+    });
+    match wait.recv_timeout(limit) {
+        Ok(()) => println!("RESULT: {name} ended"),
+        // It panicked: the test fails with what it said.
+        Err(RecvTimeoutError::Disconnected) => {
+            if let Err(panic) = thread.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+        Err(RecvTimeoutError::Timeout) => {
+            let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            for pid in running {
+                kill("KILL", &format!("-{pid}"));
+            }
+            println!(
+                "RESULT: {name}: FAIL, not ended after {} s",
+                limit.as_secs()
+            );
+            panic!("{name} did not end within {} s", limit.as_secs());
+        }
+    }
+}
+
 /// `target` is a process id, or `-id` for a process group.
 pub fn kill(signal: &str, target: &str) {
     drop(
@@ -82,16 +125,26 @@ pub fn run(mut command: Command, stdin: &[u8], limit: Duration) -> Out {
         .spawn()
         .expect("start");
     let pid = child.id();
+    running(pid);
     let mut to = child.stdin.take().expect("stdin");
     let stdin = stdin.to_vec();
     thread::spawn(move || drop(to.write_all(&stdin)));
     let (done, wait) = mpsc::channel();
     thread::spawn(move || drop(done.send(child.wait_with_output())));
-    let output = wait.recv_timeout(limit).unwrap_or_else(|_| {
+    let output = wait.recv_timeout(limit).or_else(|_| {
         kill("KILL", &format!("-{pid}"));
-        wait.recv().expect("the waiting thread")
+        wait.recv_timeout(Duration::from_secs(10))
     });
-    let output = output.expect("wait");
+    ended(pid);
+    let Ok(Ok(output)) = output else {
+        return Out {
+            pid,
+            code: None,
+            signal: None,
+            stdout: String::new(),
+            stderr: "not ended after it was killed".to_owned(),
+        };
+    };
     Out {
         pid,
         code: output.status.code(),
@@ -108,11 +161,13 @@ impl Waiting {
     /// `Err` if it ended, or said nothing within a minute.
     pub fn start(mut command: Command, stdin: &[u8]) -> Result<Self, String> {
         let mut child = command
+            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
+        running(child.id());
         if let Some(to) = child.stdin.as_mut() {
             to.write_all(stdin).map_err(|e| e.to_string())?;
         }
@@ -130,7 +185,7 @@ impl Waiting {
         if line.trim() == "ready" {
             return Ok(waiting);
         }
-        drop(waiting.0.kill());
+        kill("KILL", &format!("-{}", waiting.0.id()));
         let status = waiting.0.wait();
         let mut error = String::new();
         if let Some(e) = waiting.0.stderr.as_mut() {
@@ -142,12 +197,37 @@ impl Waiting {
     pub fn alive(&mut self) -> bool {
         matches!(self.0.try_wait(), Ok(None))
     }
+
+    /// Sends `signal` until the process is gone, a few times, then `KILL`. One `SEGV`
+    /// from outside is not enough: Rust's stack-overflow handler takes the first, finds
+    /// no overflow, puts the default back and returns.
+    pub fn end_by(&mut self, signal: &str) -> Option<i32> {
+        for attempt in 0..20 {
+            kill(
+                if attempt < 5 { signal } else { "KILL" },
+                &self.0.id().to_string(),
+            );
+            thread::sleep(Duration::from_millis(500));
+            if let Ok(Some(status)) = self.0.try_wait() {
+                return status.signal();
+            }
+        }
+        println!("RESULT: process {} did not end", self.0.id());
+        None
+    }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
         drop(self.0.kill());
-        drop(self.0.wait());
+        for _ in 0..100 {
+            if !self.alive() {
+                ended(self.0.id());
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        println!("RESULT: process {} survived SIGKILL for 10 s", self.0.id());
     }
 }
 
