@@ -32,16 +32,40 @@ pub(crate) fn walk(vault: &Vault) -> Result<Vec<SourceEntry>, VaultError> {
 /// forget refusals elsewhere in the vault.
 pub(crate) fn walk_dir(vault: &Vault, dir: &VaultPath) -> Result<Vec<SourceEntry>, VaultError> {
     if vault.ignore_rules().is_ignored_dir_chain(dir.as_str()) {
-        vault.refusals().replace_scope(dir.as_str(), Vec::new());
+        vault.end_listing(dir.as_str(), Vec::new())?;
         return Ok(Vec::new());
     }
     match vault.resolve(dir) {
         Ok(absolute) if absolute.is_dir() => scan(vault, absolute, dir.as_str()),
         // Gone, a file, or a symlink: nothing is listed there any more.
         _ => {
-            vault.refusals().replace_scope(dir.as_str(), Vec::new());
+            vault.end_listing(dir.as_str(), Vec::new())?;
             Ok(Vec::new())
         }
+    }
+}
+
+/// Lets a test act between the listing of two directories, on its own thread.
+#[cfg(test)]
+pub(crate) mod before_directory {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnMut(&str)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub(crate) fn set(hook: impl FnMut(&str) + 'static) {
+        HOOK.with(|set| *set.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn run(rel: &str) {
+        HOOK.with(|set| {
+            if let Some(hook) = set.borrow_mut().as_mut() {
+                hook(rel);
+            }
+        });
     }
 }
 
@@ -58,23 +82,34 @@ fn scan(vault: &Vault, start: PathBuf, start_rel: &str) -> Result<Vec<SourceEntr
     let mut pending = vec![(start, start_rel.to_owned())];
 
     while let Some((directory, rel)) = pending.pop() {
+        #[cfg(test)]
+        before_directory::run(&rel);
         let listing = match fs::read_dir(&directory) {
             Ok(listing) => listing,
             // One unreadable directory must not stop the vault indexing (design goal
             // 5). The root is the exception: if that is unreadable there is no vault.
             Err(err) if directory == vault.root() => {
+                vault.part_unread()?;
                 return Err(VaultError::io(crate::display(&directory), &err));
             }
-            Err(_) => continue,
+            Err(_) => {
+                vault.part_unread()?;
+                continue;
+            }
         };
 
-        for entry in listing.filter_map(Result::ok) {
+        for entry in listing {
+            let Ok(entry) = entry else {
+                vault.part_unread()?;
+                continue;
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             // One stat, not two. DirEntry::metadata does not follow symlinks on either
             // platform, so is_symlink here is the same answer fs::symlink_metadata
             // would have given — and the second call was a syscall per file on the
             // enumeration path.
             let Ok(stat) = crate::entry_metadata(&entry) else {
+                vault.part_unread()?;
                 continue;
             };
 
@@ -152,7 +187,7 @@ fn scan(vault: &Vault, start: PathBuf, start_rel: &str) -> Result<Vec<SourceEntr
         }
     }
 
-    vault.refusals().replace_scope(start_rel, refused);
+    vault.end_listing(start_rel, refused)?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
 }

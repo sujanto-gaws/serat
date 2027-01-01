@@ -258,6 +258,239 @@ fn a_walk_of_a_folder_that_is_not_the_vaults_lists_nothing() {
     assert!(f.vault.walk_dir(&path("no-such")).expect("gone").is_empty());
 }
 
+/// Two subfolders, so that a walk has a directory after the one it fails in.
+fn two_folders(f: &Fixture) {
+    for sub in ["one", "two"] {
+        fs::create_dir(f.root.join(sub)).expect("fixture");
+        fs::write(f.root.join(sub).join("n.md"), "old\n").expect("fixture");
+    }
+}
+
+/// Takes the folder away at the first call and brings it back at the second.
+fn gone_for_one_step(f: &Fixture) -> impl FnMut() + 'static {
+    let (root, away) = (f.root.clone(), f.dir.path().join("away"));
+    let mut step = 0;
+    move || {
+        step += 1;
+        match step {
+            1 => fs::rename(&root, &away).expect("go"),
+            2 => fs::rename(&away, &root).expect("return"),
+            _ => {}
+        }
+    }
+}
+
+fn missing<T: std::fmt::Debug>(walk: Result<T, VaultError>) {
+    assert!(
+        matches!(
+            walk,
+            Err(VaultError::VaultFolder {
+                problem: FolderProblem::Missing,
+                ..
+            })
+        ),
+        "{walk:?}"
+    );
+}
+
+#[test]
+fn a_folder_gone_and_back_during_a_walk_gives_no_short_listing() {
+    let f = Fixture::new();
+    two_folders(&f);
+    let mut step = gone_for_one_step(&f);
+    crate::walk::before_directory::set(move |rel| {
+        if !rel.is_empty() {
+            step();
+        }
+    });
+    missing(f.vault.walk());
+    crate::walk::before_directory::set(|_| {});
+    // The hook stopped at its first step.
+    fs::rename(f.dir.path().join("away"), &f.root).expect("return");
+
+    for metadata in [false, true] {
+        let mut step = gone_for_one_step(&f);
+        let listed = |_: &str, _| step();
+        missing(if metadata {
+            f.vault.walk_tree_with_metadata("", listed)
+        } else {
+            f.vault.walk_tree("", listed)
+        });
+        fs::rename(f.dir.path().join("away"), &f.root).expect("return");
+    }
+    f.vault.walk().expect("the folder is back");
+}
+
+#[test]
+fn a_lost_walk_leaves_the_refused_names_as_they_were() {
+    let mut f = Fixture::new();
+    f.vault = f.vault.clone().with_platform(serat_core::Platform::Windows);
+    if fs::write(f.root.join("CON.md"), "x").is_err() {
+        return;
+    }
+    f.vault.walk().expect("walk");
+    let refused = f.vault.refusals().len();
+    assert_eq!(refused, 1);
+    let away = f.away();
+    assert!(f.vault.walk().is_err());
+    assert!(f.vault.walk_dir(&path("notes")).is_err());
+    assert!(f.vault.walk_tree("", |_, _| {}).is_err());
+    fs::create_dir(&f.root).expect("empty");
+    assert!(f.vault.walk().is_err());
+    assert!(f.vault.walk_tree("", |_, _| {}).is_err());
+    assert_eq!(f.vault.refusals().len(), refused);
+    f.back(&away);
+}
+
+// --- An absence needs a witness. ---
+
+/// A vault whose token cannot be written, opened with or without `.serat/`.
+fn one_proof(serat: bool) -> Fixture {
+    let mut f = Fixture::new();
+    if serat {
+        fs::create_dir(f.root.join(".serat")).expect("fixture");
+        f.vault = Vault::open(&f.root).expect("open");
+    }
+    f.vault.with_one_proof();
+    f
+}
+
+/// The same folder answers with an identity other than the one from the opening.
+fn other_identity(f: &mut Fixture) {
+    f.vault.identity = crate::FileIdentity::look(f.dir.path()).ok();
+}
+
+fn walks(f: &Fixture) -> [Result<(), VaultError>; 4] {
+    [
+        f.vault.walk().map(drop),
+        f.vault.walk_dir(&path("notes")).map(drop),
+        f.vault.walk_tree("", |_, _| {}).map(drop),
+        f.vault.walk_tree_with_metadata("", |_, _| {}).map(drop),
+    ]
+}
+
+fn unrecognised<T: std::fmt::Debug>(answer: &Result<T, VaultError>) {
+    assert!(
+        matches!(
+            answer,
+            Err(VaultError::VaultFolder {
+                problem: FolderProblem::NotRecognised,
+                ..
+            })
+        ),
+        "{answer:?}"
+    );
+}
+
+fn not_found<T: std::fmt::Debug>(answer: &Result<T, VaultError>) {
+    assert!(
+        matches!(answer, Err(VaultError::NotFound { .. })),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn an_empty_folder_is_no_witness_where_serat_has_been() {
+    let f = one_proof(true);
+    let away = f.empty_in_place();
+    for (what, answer) in reads(&f, "top.md") {
+        println!("{what}");
+        unrecognised(&answer);
+    }
+    walks(&f).iter().for_each(unrecognised);
+    unrecognised(&f.save("top.md"));
+    assert!(is_empty(&f.root));
+    f.back(&away);
+    for (what, answer) in reads(&f, "top.md") {
+        answer.unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+    walks(&f).into_iter().for_each(|w| w.expect("walk"));
+    f.save("top.md").expect("back");
+}
+
+#[test]
+fn another_identity_with_serat_there_changes_nothing() {
+    let mut f = one_proof(true);
+    other_identity(&mut f);
+    fs::remove_file(f.root.join("top.md")).expect("delete");
+    not_found(&f.vault.read(&path("top.md")));
+    walks(&f).into_iter().for_each(|w| w.expect("walk"));
+    f.save("notes/a.md").expect("save");
+    f.new_note("new/er.md").expect("a new note in a new folder");
+
+    // With `.serat/` deleted too, what is there still serves, and nothing is missed.
+    fs::remove_dir(f.root.join(".serat")).expect("delete");
+    f.vault.read(&path("notes/a.md")).expect("read");
+    f.save("notes/a.md").expect("save");
+    unrecognised(&f.vault.read(&path("top.md")));
+    walks(&f).iter().for_each(unrecognised);
+    fs::create_dir(f.root.join(".serat")).expect("again");
+    not_found(&f.vault.read(&path("top.md")));
+    walks(&f).into_iter().for_each(|w| w.expect("walk"));
+}
+
+#[test]
+fn a_vault_that_never_had_serat_believes_what_it_finds() {
+    let mut f = one_proof(false);
+    fs::remove_file(f.root.join("top.md")).expect("delete");
+    for swapped in [false, true] {
+        if swapped {
+            other_identity(&mut f);
+        }
+        not_found(&f.vault.read(&path("top.md")));
+        walks(&f).into_iter().for_each(|w| w.expect("walk"));
+    }
+}
+
+#[test]
+fn without_an_identity_serat_seen_once_is_asked_for() {
+    for at_the_opening in [true, false] {
+        let mut f = Fixture::new();
+        if at_the_opening {
+            fs::create_dir(f.root.join(".serat")).expect("fixture");
+        }
+        f.vault = Vault::open(&f.root).expect("open").without_identity();
+        walks(&f).into_iter().for_each(|w| w.expect("walk"));
+        if !at_the_opening {
+            // The index makes it after the opening, and a walk finds it.
+            fs::create_dir(f.root.join(".serat")).expect("the index");
+            walks(&f).into_iter().for_each(|w| w.expect("walk"));
+        }
+        let away = f.empty_in_place();
+        walks(&f).iter().for_each(unrecognised);
+        unrecognised(&f.vault.read(&path("top.md")));
+        f.back(&away);
+    }
+}
+
+#[test]
+fn a_token_attempt_that_finds_serat_is_remembered() {
+    let f = Fixture::new();
+    let keeper = f.vault.keep_folder_token();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while f.tokens(&f.root).is_empty() {
+        assert!(std::time::Instant::now() < until, "no token");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(keeper);
+    f.vault.with_one_proof();
+    let away = f.empty_in_place();
+    walks(&f).iter().for_each(unrecognised);
+    f.back(&away);
+}
+
+#[test]
+fn a_vault_with_its_proofs_is_not_asked_for_serat() {
+    let mut f = Fixture::new();
+    fs::create_dir(f.root.join(".serat")).expect("fixture");
+    f.vault = Vault::open(&f.root).expect("open");
+    fs::remove_dir(f.root.join(".serat")).expect("delete");
+    fs::remove_file(f.root.join("top.md")).expect("delete");
+    // A look would now answer that the folder is not recognised.
+    not_found(&f.vault.read(&path("top.md")));
+    walks(&f).into_iter().for_each(|w| w.expect("walk"));
+}
+
 #[test]
 fn a_read_of_a_note_that_is_really_gone_is_still_not_found() {
     let f = Fixture::new();

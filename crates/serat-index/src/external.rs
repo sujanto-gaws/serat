@@ -922,6 +922,49 @@ mod tests {
         let _ = handle.close();
     }
 
+    /// Task #399: over an empty folder in the vault's place, every read says that the
+    /// folder is not the vault's. No row goes for that.
+    #[test]
+    fn reads_over_a_folder_that_is_not_the_vaults_remove_no_row() {
+        struct Elsewhere;
+        impl NoteSource for Elsewhere {
+            fn entries(&self) -> Result<Vec<SourceEntry>, serat_core::VaultError> {
+                unreachable!("its walk fails, so nothing asks for it here")
+            }
+
+            fn load(
+                &self,
+                path: &VaultPath,
+            ) -> Result<serat_core::LoadedNote, serat_core::VaultError> {
+                Err(serat_core::VaultError::VaultFolder {
+                    path: path.as_str().to_owned(),
+                    problem: serat_core::FolderProblem::NotRecognised,
+                })
+            }
+        }
+        let dir = tempfile::tempdir().expect("temp");
+        let root = dir.path().join("vault");
+        let index = dir.path().join("index");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        std::fs::write(root.join("a.md"), "# A\n").expect("write");
+        let parser = LineParser::default();
+        crate::rebuild::rebuild(&DiskVault::new(&root), &parser, &root, &index).expect("rebuild");
+        let handle = IndexHandle::open(&index).expect("open");
+        let path = VaultPath::new("a.md").expect("path");
+        let outcome = Reconciler::new(&handle)
+            .index_paths(
+                &Elsewhere,
+                &parser,
+                &|_, _| false,
+                std::slice::from_ref(&path),
+            )
+            .expect("a round");
+        assert_eq!((outcome.removed, outcome.unreadable), (0, 1));
+        handle.writer().flush().expect("stored");
+        assert_eq!(rows(&dir), 1);
+        let _ = handle.close();
+    }
+
     /// A source that counts the loads the catch-up asks for, so a test can tell where
     /// in the walk the catch-up thread is without timing it.
     struct CountingSource {

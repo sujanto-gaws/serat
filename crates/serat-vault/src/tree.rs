@@ -103,14 +103,15 @@ impl Vault {
     /// has vanished (a rename racing the walk) nothing is listed and that is not an
     /// error: the event that renamed it is on its way to the stream.
     ///
-    /// [`VaultError::VaultFolder`] if the folder is lost when the walk ends, whatever
-    /// `on_dir` has been given by then: such a walk feeds no catch-up.
+    /// [`VaultError::VaultFolder`] if the folder is lost when the walk ends, or when a
+    /// part of it cannot be read, whatever `on_dir` has been given by then: such a walk
+    /// feeds no catch-up.
     pub fn walk_tree(
         &self,
         start: &str,
         on_dir: impl FnMut(&str, Vec<RawEntry>),
     ) -> Result<WalkSummary, VaultError> {
-        self.listed_in_this_folder(self.walk_tree_inner(start, false, on_dir))
+        self.walk_tree_inner(start, false, on_dir)
     }
 
     /// [`Vault::walk_tree`] with each file entry carrying `size` and `mtime_ms`, for the
@@ -127,7 +128,7 @@ impl Vault {
         start: &str,
         on_dir: impl FnMut(&str, Vec<RawEntry>),
     ) -> Result<WalkSummary, VaultError> {
-        self.listed_in_this_folder(self.walk_tree_inner(start, true, on_dir))
+        self.walk_tree_inner(start, true, on_dir)
     }
 
     fn walk_tree_inner(
@@ -142,7 +143,7 @@ impl Vault {
             self.resolve(&VaultPath::new(start)?)?
         };
         if !start.is_empty() && self.ignore_rules().is_ignored_dir_chain(start) {
-            self.refusals().replace_scope(start, Vec::new());
+            self.end_listing(start, Vec::new())?;
             return Ok(WalkSummary::default());
         }
 
@@ -157,15 +158,28 @@ impl Vault {
 
         while let Some((directory, relative, parent)) = queue.pop_front() {
             let listing: Vec<fs::DirEntry> = match fs::read_dir(&directory) {
-                Ok(listing) => listing.filter_map(Result::ok).collect(),
+                Ok(listing) => {
+                    let mut entries = Vec::new();
+                    for entry in listing {
+                        match entry {
+                            Ok(entry) => entries.push(entry),
+                            Err(_) => self.part_unread()?,
+                        }
+                    }
+                    entries
+                }
                 Err(err) if parent == usize::MAX => {
                     if start.is_empty() {
+                        self.part_unread()?;
                         return Err(VaultError::io(crate::display(&directory), &err));
                     }
-                    self.refusals().replace_scope(start, Vec::new());
+                    self.end_listing(start, Vec::new())?;
                     return Ok(summary);
                 }
-                Err(_) => Vec::new(),
+                Err(_) => {
+                    self.part_unread()?;
+                    Vec::new()
+                }
             };
             let index = nodes.len();
             nodes.push((parent, false));
@@ -176,6 +190,7 @@ impl Vault {
                 // File type from the directory entry: no syscall on Linux or Windows,
                 // and it does not follow symlinks on either.
                 let Ok(file_type) = entry.file_type() else {
+                    self.part_unread()?;
                     continue;
                 };
                 if file_type.is_symlink() {
@@ -233,7 +248,12 @@ impl Vault {
                             Ok(stat) => raw
                                 .with_metadata(stat.len(), crate::walk::mtime_ms(&stat))
                                 .with_local(self.locality_of(child.as_str(), &stat)),
-                            Err(_) => raw,
+                            // The catch-up takes no entry without a stat, so the
+                            // folder is asked here too.
+                            Err(_) => {
+                                self.part_unread()?;
+                                raw
+                            }
                         }
                     } else {
                         raw
@@ -244,7 +264,7 @@ impl Vault {
             summary.dirs += 1;
             on_dir(&relative, entries);
         }
-        self.refusals().replace_scope(start, refused);
+        self.end_listing(start, refused)?;
 
         for index in (1..nodes.len()).rev() {
             let (parent, has_file) = nodes[index];

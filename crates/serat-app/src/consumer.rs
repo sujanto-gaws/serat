@@ -426,7 +426,7 @@ impl NoteSource for Stoppable<'_> {
             Ok(_) => {
                 refused.remove(path);
             }
-            Err(VaultError::Io { .. })
+            Err(VaultError::Io { .. } | VaultError::VaultFolder { .. })
                 if self.record && (refused.len() < DEFERRED_CAP || refused.contains_key(path)) =>
             {
                 refused.insert(path.clone(), Instant::now());
@@ -1952,6 +1952,70 @@ mod tests {
         indexer.index_paths(&[VaultPath::new("folder.md").expect("path")]);
         assert_eq!(waiting(&indexer), DEFERRED_CAP);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A vault with notes in two folders, indexed in a folder of its own, so that the
+    /// vault can be moved with the index open.
+    fn indexed_apart(name: &str) -> (std::path::PathBuf, std::path::PathBuf, Indexer) {
+        let (dir, index) = (vault_dir(name), vault_dir(&format!("{name}-index")));
+        for sub in ["one", "two"] {
+            std::fs::create_dir(dir.join(sub)).expect("fixture");
+            std::fs::write(dir.join(sub).join("n.md"), "# n\n").expect("fixture");
+        }
+        let (indexer, _) = indexer(&dir, slot_with(&index));
+        indexer.catch_up(&walk(&indexer));
+        reconciler_flush(&indexer);
+        assert!(hash_of(&index, "two/n.md").is_some());
+        (dir, index, indexer)
+    }
+
+    /// Task #399: the folder goes while the open's walk runs, and is back before it
+    /// ends. The walk is an error, so no catch-up takes its short listing.
+    #[test]
+    fn a_folder_gone_during_a_walk_removes_no_row() {
+        let (dir, index, indexer) = indexed_apart("mid-walk");
+        let away = dir.with_extension("away");
+        let _ = std::fs::remove_dir_all(&away);
+        let (mut step, mut entries) = (0, Vec::new());
+        let walked = indexer.vault.walk_tree_with_metadata("", |folder, listed| {
+            step += 1;
+            match step {
+                1 => std::fs::rename(&dir, &away).expect("go"),
+                2 => std::fs::rename(&away, &dir).expect("return"),
+                _ => {}
+            }
+            entries.extend(serat_core::source_entries(folder, &listed));
+        });
+        if walked.is_ok() {
+            entries.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
+            indexer.catch_up(&entries);
+            reconciler_flush(&indexer);
+        }
+        for note in ["a.md", "one/n.md", "two/n.md"] {
+            assert!(hash_of(&index, note).is_some(), "{note}");
+        }
+        assert!(walked.is_err());
+        let _ = std::fs::rename(&away, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&index);
+    }
+
+    /// A note whose read the folder refused is kept for the later try, as one the disk
+    /// refused is.
+    #[test]
+    fn a_read_refused_for_the_folder_is_tried_again() {
+        let (dir, index, indexer) = indexed_apart("folder-refused");
+        let away = dir.with_extension("away");
+        let _ = std::fs::remove_dir_all(&away);
+        std::fs::rename(&dir, &away).expect("go");
+        std::fs::create_dir(&dir).expect("empty");
+        indexer.index_paths(&[p("a.md")]);
+        reconciler_flush(&indexer);
+        assert_eq!(waiting(&indexer), 1);
+        assert!(hash_of(&index, "a.md").is_some(), "the row stays");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&away);
+        let _ = std::fs::remove_dir_all(&index);
     }
 
     fn vault_dir(name: &str) -> std::path::PathBuf {

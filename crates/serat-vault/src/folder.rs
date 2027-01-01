@@ -45,6 +45,9 @@ struct State {
     /// An attempt failed in the right folder and none has succeeded since: there is
     /// only one proof, so Serat cannot tell and asks only for a folder.
     one_proof: bool,
+    /// `.serat/` has been seen in the folder in this session: an absence in a folder
+    /// without it is then no witness (architecture §3.4).
+    had_serat: bool,
     /// A save went through since the token's thread last looked.
     saved: bool,
 }
@@ -63,6 +66,15 @@ impl Proofs {
             self.changed.notify_all();
         }
     }
+}
+
+/// What a folder was recognised by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// The identity or the token.
+    Proof,
+    /// Being a folder, which is all there is to ask with one proof or none.
+    FolderAlone,
 }
 
 /// Whether a lookup says that nothing is at the path. For a path under a file Linux
@@ -141,13 +153,17 @@ impl Vault {
     /// [`VaultError::VaultFolder`] if the folder is not there or is not recognised;
     /// [`VaultError::Io`] if it cannot be looked at, which says neither.
     pub fn check_folder(&self, label: &str) -> Result<(), VaultError> {
+        self.recognised(label).map(drop)
+    }
+
+    fn recognised(&self, label: &str) -> Result<By, VaultError> {
         let no = |problem| VaultError::VaultFolder {
             path: label.to_owned(),
             problem,
         };
         match self.recognise_folder() {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(no(FolderProblem::NotRecognised)),
+            Ok(Some(by)) => Ok(by),
+            Ok(None) => Err(no(FolderProblem::NotRecognised)),
             Err(err) if not_there(&err) => Err(no(FolderProblem::Missing)),
             Err(err) => Err(VaultError::Io {
                 path: label.to_owned(),
@@ -156,26 +172,60 @@ impl Vault {
         }
     }
 
-    /// The check's table. `Ok(false)` is a folder with neither proof; an error is a
+    /// The check before Serat says that something is not there: a "not found", or the
+    /// end of a walk. An empty mount point is a folder too, so where being a folder is
+    /// all there is to ask, it must also hold `.serat/` if this vault has had one in
+    /// this session (architecture §3.4, *An absence needs a witness*).
+    pub(crate) fn check_folder_for_absence(&self, label: &str) -> Result<(), VaultError> {
+        if self.recognised(label)? == By::Proof {
+            return Ok(());
+        }
+        match self.look_for_serat() {
+            Ok(false) if self.proofs.lock().had_serat => Err(VaultError::VaultFolder {
+                path: label.to_owned(),
+                problem: FolderProblem::NotRecognised,
+            }),
+            Ok(_) => Ok(()),
+            Err(err) => Err(VaultError::Io {
+                path: label.to_owned(),
+                message: err.to_string(),
+            }),
+        }
+    }
+
+    /// Whether the folder holds `.serat/` as a real folder, remembering that it did.
+    pub(crate) fn look_for_serat(&self) -> io::Result<bool> {
+        let found = match fs::symlink_metadata(self.root.join(SERAT_DIR)) {
+            Ok(meta) => meta.is_dir(),
+            Err(err) if not_there(&err) => false,
+            Err(err) => return Err(err),
+        };
+        if found {
+            self.proofs.lock().had_serat = true;
+        }
+        Ok(found)
+    }
+
+    /// The check's table. `Ok(None)` is a folder with neither proof; an error is a
     /// folder that is missing or cannot be looked at.
-    fn recognise_folder(&self) -> io::Result<bool> {
+    fn recognise_folder(&self) -> io::Result<Option<By>> {
         let Some(first) = self.identity else {
             return if fs::metadata(&self.root)?.is_dir() {
-                Ok(true)
+                Ok(Some(By::FolderAlone))
             } else {
                 Err(ErrorKind::NotFound.into())
             };
         };
         let seen = FileIdentity::look(&self.root);
         if matches!(seen, Ok(seen) if seen == first) {
-            return Ok(true);
+            return Ok(Some(By::Proof));
         }
         let (accepted, token, one_proof) = {
             let state = self.proofs.lock();
             (state.accepted, state.token.clone(), state.one_proof)
         };
         if matches!(seen, Ok(seen) if Some(seen) == accepted) {
-            return Ok(true);
+            return Ok(Some(By::Proof));
         }
         if let Err(err) = &seen
             && not_there(err)
@@ -189,18 +239,18 @@ impl Vault {
                     if let Ok(seen) = seen {
                         self.proofs.lock().accepted = Some(seen);
                     }
-                    return Ok(true);
+                    return Ok(Some(By::Proof));
                 }
                 Err(err) if not_there(&err) => {}
                 Err(err) => failed = Some(err),
             }
         }
         if one_proof && self.root.is_dir() {
-            return Ok(true);
+            return Ok(Some(By::FolderAlone));
         }
         match (seen, failed) {
             (Err(err), _) | (_, Some(err)) => Err(err),
-            _ => Ok(false),
+            _ => Ok(None),
         }
     }
 
@@ -219,13 +269,19 @@ impl Vault {
         result: Result<T, VaultError>,
     ) -> Result<T, VaultError> {
         if let Err(VaultError::NotFound { path }) = &result {
-            self.check_folder(path)?;
+            self.check_folder_for_absence(path)?;
         }
         result
     }
 
     fn token_path(&self, name: &str) -> PathBuf {
         self.root.join(SERAT_DIR).join(name)
+    }
+
+    /// The state after an attempt at the token failed in the right folder.
+    #[cfg(test)]
+    pub(crate) fn with_one_proof(&self) {
+        self.proofs.lock().one_proof = true;
     }
 
     /// Start the thread that writes the session token and writes it again if it is
@@ -344,6 +400,9 @@ impl Vault {
         let dir = self.root.join(SERAT_DIR);
         stop.at(Step::Directory, hook)?;
         let made = serat_dir(&dir)?;
+        if self.counts(&FileIdentity::look(&self.root)).is_some() {
+            self.proofs.lock().had_serat = true;
+        }
         stop.at(Step::File, hook)?;
         // Flushed, with its folders: a drive pulled out early is the case it is for.
         atomic::create_empty(path)?;
@@ -374,7 +433,7 @@ impl Vault {
     fn remove_token(&self) {
         let token = self.proofs.lock().token.clone();
         if let Some(name) = token
-            && matches!(self.recognise_folder(), Ok(true))
+            && matches!(self.recognise_folder(), Ok(Some(_)))
         {
             let _ = fs::remove_file(self.token_path(&name));
         }
