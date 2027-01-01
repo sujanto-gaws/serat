@@ -23,15 +23,15 @@ Serves: FR-VLT-01, NFR-USE-02, US-01 (tasks #151, #464). Design basis: architect
 
 **What serat-app has to say.** One field, `BootInfo.vault_left: Option<String>`: the remembered path that launch did not open for this reason, absent otherwise. It does not say whether the folder is empty or gone, since the words and the advice are the same. A folder that answers with an error is not left: it is opened, and its index state explains it. The page cannot send a path (ADR-0012), so `Try again` needs one command with no arguments, `open_last_vault() -> Option<VaultOpened>`: launch's own check and then the open, `None` if the folder is still empty or cannot be found, and also once any vault has been opened, since it never switches.
 
-## The last vault is still being opened (#468)
+## The vault at launch is still being opened (#468)
 
-Serves: NFR-PRF-01, NFR-USE-02, FR-VLT-01, US-01; ADR-0014. **Not built.** When the remembered folder does not answer at once, the window appears without it. Nobody knows whether it will answer.
+Serves: NFR-PRF-01, NFR-USE-02, FR-VLT-01, US-01; ADR-0014. **Not built.** When the folder that launch is to open, the remembered one or the one given with `--vault`, does not answer at once, the window appears without it. Nobody knows whether it will answer. The page is given the path and cannot tell the two apart, so the words on the way to a vault fit both.
 
 **No flash.** For the first second after the window appears the editor column is empty: not `No vault open`, not this screen. Most vaults that are only slow arrive within it. `Open vault…` is in the palette meanwhile. After a second, if there is still no answer, the screen of #464 stands, with these words:
 
 | Order | Words |
 |---|---|
-| 1 | `Opening your last vault…` |
+| 1 | `Opening your vault…` |
 | 2 | its full path |
 | 3 | `The folder has not answered yet. If it is on a drive or a network share, check that it is connected.` |
 | 4 | `Opening…` (in the place of `Try again`, `aria-disabled`), `Open vault…` |
@@ -41,16 +41,30 @@ Serves: NFR-PRF-01, NFR-USE-02, FR-VLT-01, US-01; ADR-0014. **Not built.** When 
 - The screen takes no focus. It is announced once, by its heading and path (`role="status"`, present and empty before).
 - **`Open vault…`** works as on the other screens. Cancelling the dialog, or a pick that fails to open, leaves this screen as it was. **A folder the person picked is the vault that ends up open**, whichever answers first; the late one is dropped without a word.
 
-**When it answers.** *Untouched* means that since the window appeared the person has typed nothing, pressed nothing and run no command.
+**When it answers.** The mechanism is architecture.md §3.4, *When the launch folder does not answer at once*. *Untouched* means that since the window appeared the person has typed nothing, pressed nothing and run no command.
 
-| Outcome | What happens |
+| `launch_result` | What happens |
 |---|---|
-| It opens, and the person is untouched | As an ordinary launch: the tree, then the last note, with focus where a launch puts it |
-| It opens otherwise | The tree and the note appear, and focus is not moved: an open palette, panel or dialog stays as it is. Focus that was on a button of this screen goes to the file tree, never into the note, so that a second `Enter` writes nothing |
-| It is empty or cannot be found | The screen becomes that of *The last vault was not opened* |
-| It fails to open in another way | The same screen, with item 3 `Serat could not open this folder.` and without item 5; the failure is also reported as any failed open is |
-| Another vault was opened meanwhile | Nothing |
+| `opened`, and the person is untouched | As an ordinary launch: the tree, then the last note, with focus where a launch puts it |
+| `opened` otherwise | The tree and the note appear, and focus is not moved: an open palette, panel or dialog stays as it is. Focus that was on a button of this screen goes to the file tree, never into the note, so that a second `Enter` writes nothing. A note already in the editor stays |
+| `left` | The screen of *The last vault was not opened*, with its words: only the remembered folder can be left |
+| `failed` | The failed screen, below |
+| `overtaken`, or the command fails | Nothing of the launch is shown. The page shows the vault that is open, or, if the other open failed too, `No vault open` |
 
-**Nothing moves under the pointer.** The two screens have the same items in the same places: `Opening…` turns into `Try again`, and `Open vault…` does not move. Item 3 keeps the height of the longer text at the width there is. The change is announced once by the new heading, and takes no focus, also when nothing had it: only a screen that is there at launch starts on `Try again`.
+**The failed screen** takes the items of the opening screen:
 
-**What the page has to be told,** whatever the command is called: at load, that a folder is being opened, and its path; and later one outcome of four: opened (with the note to open), left, failed, or overtaken by another vault. A reload asks again and gets the same answer. Once any vault has been open in the window, none of this is shown, as for `vault_left`.
+| Order | Words |
+|---|---|
+| 1 | `Your vault was not opened` |
+| 2 | the full path |
+| 3 | `Serat could not open this folder.` |
+| 4 | `Open vault…` |
+| 5 | `System message: <message>`, in `text-secondary`, as for a failed save; absent when there is none |
+
+There is no `Try again`: its command opens the remembered vault, which a `--vault` is not, and does nothing once a vault has been announced. A vault that the page had already adopted is reset first, as after a failed pick.
+
+**Nothing moves under the pointer.** The three screens have the same items in the same places. `Opening…` turns into `Try again` on `left`. On `failed` it goes and **its place stays empty** (not drawn, not focusable, `aria-hidden`), so that `Open vault…` does not move; the message comes below the buttons for the same reason. Item 3 keeps the height of the longer text at the width there is. The change is announced once by the new heading and takes no focus, also when nothing had it; focus that was on `Opening…` goes to the button in its place, and on `failed` to `Open vault…`.
+
+**An answer within the first second** finds no opening screen. The `left` or failed screen then stands at once, as at an ordinary launch: focus starts on `Try again`, or on `Open vault…` where there is none, and no place is kept empty.
+
+**What the page is given** is `BootInfo::opening`, the path, and `launch_result()`. A reload asks again and is answered as things then stand. Once any vault has been open in the window, `opening` is ignored, as `vault_left` is.
