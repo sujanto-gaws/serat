@@ -23,9 +23,9 @@ export type Since = "nothing" | "moved on" | "outside";
 /** `moved`: whether something besides the editor's text has changed, as another note or a cover. */
 export function watchChoice(view: EditorView, moved: () => boolean): () => Since {
   const then = view.state.field(activity, false);
-  // A state without the field (a note shown as plain text, #398, is made without the usual parts): the text and the
-  // selection themselves are compared, and a merge from disk then counts as the person's own, which writes nothing
-  // and says nothing.
+  // A safeguard: no state of the editor lacks the field, a note shown as plain text (#398) included. In one that did,
+  // the text and the selection themselves would be compared, and a merge from disk would count as the person's own,
+  // which writes nothing and says nothing.
   if (!then) {
     const { doc, selection } = view.state;
     return () => (view.state.readOnly || moved() || view.state.doc !== doc || !view.state.selection.eq(selection) ? "moved on" : "nothing");

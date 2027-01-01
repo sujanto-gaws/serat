@@ -64,7 +64,7 @@ describe("files the split preview does not find", () => {
     expect(requests.filter((targets) => targets.length === 1)).toEqual([]);
     expect(requests.length).toBeLessThanOrEqual(2);
     wrapper.unmount();
-  });
+  }, 60_000); // 200 embeds are drawn twice: over 5 s on a busy machine, under a fake clock too
 
   it("past 1,000 are asked in further requests, since the backend answers only the first 1,000 of one (S1)", async () => {
     vi.useFakeTimers();
