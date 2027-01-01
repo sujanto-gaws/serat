@@ -89,7 +89,7 @@ While the vault folder cannot be used, *The vault folder cannot be used* (below)
 | Heading, which names the panel | The strip's first part |
 | Only after a failed *Try again* | `Tried again, and the index still could not be opened.` |
 | Body | `Search, backlinks and query blocks are not working, because Serat could not open or build its index, a copy it makes from your notes.` |
-| What to do | `Another program may be holding the index, such as a virus scanner, a backup tool or a second Serat. Close it, or check that the vault folder is there and can be written to, and that the disk has room. Then try again. If the details ask you to open the vault again, do that instead.` |
+| What to do | `Another program may be holding the index, such as a virus scanner, a backup tool or a second Serat. Close it, or check that the vault folder is there and can be written to, and that the disk has room. Then try again. If the details give other steps, follow those instead.` |
 | The message, `text-secondary`, unaltered apart from the file-name rule of `screens/search-panel.md`, inside `<bdi>`, wrapping and selectable | `Details: <message>` |
 | Secondary button, at least 24px high | `Try again` |
 
