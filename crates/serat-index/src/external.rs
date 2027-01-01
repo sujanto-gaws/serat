@@ -370,7 +370,14 @@ impl Reconciler {
     ) -> Result<Outcome, IndexError> {
         // Closed before the comparison, which holds no connection (task #389).
         let rows = rows_under(&*self.reader()?, Some(dir.as_str()))?;
-        let mut scan = Scan::default();
+        let mut scan = Scan {
+            listed: self.unstored(),
+            ..Scan::default()
+        };
+        scan.listed.retain(|path| {
+            path.strip_prefix(dir.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        });
         let outcome = self.compare(
             source,
             parser,
@@ -378,13 +385,6 @@ impl Reconciler {
             rows,
             CatchUp::PathsAndMtime,
             &mut scan,
-            self.unstored()
-                .into_iter()
-                .filter(|path| {
-                    path.strip_prefix(dir.as_str())
-                        .is_some_and(|rest| rest.starts_with('/'))
-                })
-                .collect(),
         )?;
         self.finish(outcome)
     }
@@ -431,9 +431,9 @@ impl Reconciler {
         let mut scan = Scan {
             window: Some(window),
             unread_from: None,
+            listed: self.unstored(),
         };
-        let listed = self.unstored();
-        let outcome = self.compare(source, parser, entries, rows, mode, &mut scan, listed)?;
+        let outcome = self.compare(source, parser, entries, rows, mode, &mut scan)?;
         let outcome = self.finish(outcome)?;
         // Only here, when every step above succeeded: a catch-up that died part way
         // leaves the window where it was, so the next one looks at the same files again.
@@ -486,11 +486,10 @@ impl Reconciler {
         mut rows: HashMap<String, Row>,
         mode: CatchUp,
         scan: &mut Scan,
-        // The unstored paths in the range of `rows` (rule 2 of #423).
-        mut listed: BTreeSet<String>,
     ) -> Result<Outcome, IndexError> {
         let mut outcome = Outcome::default();
         let mut flushed = 0;
+        let mut listed = std::mem::take(&mut scan.listed);
         for entry in entries {
             self.pace(&outcome, &mut flushed)?;
             let known = rows.remove(entry.path.as_str());
@@ -743,6 +742,8 @@ struct Scan {
     window: Option<i64>,
     /// The smallest disk mtime of a candidate that exists and could not be read.
     unread_from: Option<i64>,
+    /// The unstored paths in the range of the rows compared (rule 2 of #423).
+    listed: BTreeSet<String>,
 }
 
 enum Step {
