@@ -141,6 +141,8 @@ A note deleted on disk while open keeps its buffer and shows a notice; the save 
 
 **A vault switch does not discard a buffer that is not saved (2026-12-31, task #390; NFR-REL-01, FR-EDT-01).** §2 lets the vault close after the flush or after 2 s. For a switch that is no longer enough. The old vault closes only when the editor has confirmed that its flush saved everything. After a conflict, a note deleted on disk (with or without typed text, because the buffer may be the only copy), a refused or failed save, or no answer in 2 s, the switch is refused, the old vault stays open and the buffer is as it was. Closing the window keeps §2's rule. The mechanism is in architecture §3.1.1 item 6, *A vault switch may not lose text*.
 
+**Closing the window does not discard one at the first request either (2027-01-01, task #472; NFR-REL-01, FR-EDT-01; not built).** On `saved: false`, or while a save hangs, the window stays and says so. A second request within a minute closes it. A page that does not answer and has no save running is closed over after 2 s, as before. The rules are in `architecture.md` §3.1.1, *Closing the window over unsaved text*.
+
 ## Consequences
 
 **Positive.** C-04 holds for the editor by construction, and it holds for CRLF, mixed endings and BOMs without a single special case. Saves and reconciliation share one coordinate system and one mapping function, so they cannot disagree about where a position is. The stale-hash guard now covers editor saves as well as view writes. A concurrent external edit either merges or becomes a visible conflict — it never becomes a lost update.
