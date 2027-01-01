@@ -370,3 +370,31 @@ fn a_folder_that_goes_during_a_rebuild_leaves_the_index_unavailable() {
         "{now:?}"
     );
 }
+
+/// #399: a start that hangs on a dead drive does not hold back the folder watch, which
+/// stops the queue without waiting.
+#[test]
+fn stopping_extraction_aside_does_not_wait_for_a_start() {
+    let (state, _dir) = opened("start-hung");
+    let parts = state.rebuild_parts().expect("open");
+    parts.extraction.pause();
+    parts.extraction.resume();
+    let hung = hold();
+    *parts.extraction.starting.lock().expect("hook") = Some(Arc::clone(&hung.hook));
+    let extraction = Arc::clone(&parts.extraction);
+    let starting = std::thread::spawn(move || extraction.start());
+    hung.reached
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the start");
+    let (stopped, done) = channel();
+    let extraction = Arc::clone(&parts.extraction);
+    std::thread::spawn(move || {
+        extraction.pause_aside();
+        let _ = stopped.send(());
+    });
+    let waited = done.recv_timeout(Duration::from_secs(10));
+    drop(hung.release);
+    starting.join().expect("start");
+    waited.expect("it waited for the start");
+    assert!(!parts.extraction.is_running(), "the stopped start ran on");
+}

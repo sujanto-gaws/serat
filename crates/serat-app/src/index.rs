@@ -96,6 +96,8 @@ pub struct StatusPublisher<S> {
     behind: std::sync::atomic::AtomicU8,
     /// `IndexStatus::vault_folder` (#399): also what says that the folder is lost.
     vault_folder: Mutex<Option<crate::ipc::VaultFolderProblem>>,
+    /// One restart of the index at a time (#399): *Try again* and the folder's return.
+    restarting: Mutex<()>,
     /// `u64::MAX`: not counted.
     unread_notes: std::sync::atomic::AtomicU64,
     /// The extraction queue's state, once it has been started (task #294).
@@ -183,6 +185,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             not_local: std::sync::atomic::AtomicU64::new(u64::MAX),
             behind: std::sync::atomic::AtomicU8::new(0),
             vault_folder: Mutex::new(None),
+            restarting: Mutex::new(()),
             unread_notes: std::sync::atomic::AtomicU64::new(u64::MAX),
             extraction: Mutex::new(None),
             emit_lock: Mutex::new(()),
@@ -353,6 +356,14 @@ impl<S: StatusSink> StatusPublisher<S> {
             extraction: self.extraction(),
             root: None,
         }
+    }
+
+    /// Held from the look at the state to the `Opening` of a restart, so that two do not
+    /// start side by side. Never taken with the open-vault lock held.
+    pub(crate) fn restarting(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.restarting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// What is said of the vault's folder; `Some` while it is lost.
@@ -742,7 +753,15 @@ pub(crate) fn check_folder(root: &Path, vault: Option<&serat_vault::Vault>) -> R
     };
     match vault.check_folder_and_witness("") {
         Ok(()) => Ok(()),
-        Err(serat_core::VaultError::VaultFolder { problem, .. }) => Err(problem.to_string()),
+        // The words an open and a try have had for another folder (#394).
+        Err(serat_core::VaultError::VaultFolder {
+            problem: serat_core::FolderProblem::NotRecognised,
+            ..
+        }) => Err(
+            "the folder at this path is not the one that was opened; open the vault again"
+                .to_owned(),
+        ),
+        Err(serat_core::VaultError::VaultFolder { problem, .. }) => Err(unopened(&problem)),
         Err(serat_core::VaultError::Io { message, .. }) => Err(unopened(&message)),
         Err(err) => Err(unopened(&err)),
     }

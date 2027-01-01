@@ -23,8 +23,8 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::time::{Duration, Instant};
 
 use serat_core::ContentHash;
 use serat_extract::Extractor;
@@ -59,9 +59,23 @@ struct Running {
 #[derive(Default)]
 struct Inner {
     running: Option<Running>,
+    /// Counts the stops. A start that meets another count is thrown away.
+    stops: u64,
+    /// The count each start under way began at.
+    starting: Vec<u64>,
+    /// [`Extraction::pause_aside`] waits for no start that began before this count, and
+    /// nor does a later stop.
+    left_behind: u64,
     /// A rebuild has the index.
     paused: bool,
     closed: bool,
+}
+
+impl Inner {
+    /// Whether a start that a stop waits for has not ended.
+    fn start_under_way(&self) -> bool {
+        self.starting.iter().any(|&at| at >= self.left_behind)
+    }
 }
 
 /// The clean-up a close owes, to run once the index is closed.
@@ -84,8 +98,14 @@ pub(crate) struct Extraction {
     slot: IndexHandleSlot,
     /// `Rebuilding` was published and no `Ready` since.
     rebuilding: AtomicBool,
-    /// Never held while waiting for a thread or for the file system's clean-up.
+    /// Never held while waiting for a thread or while the drive is touched: the folder
+    /// watch takes it (#399).
     inner: Mutex<Inner>,
+    /// A start has ended.
+    started: Condvar,
+    /// Runs in a start, before it touches the drive.
+    #[cfg(test)]
+    pub(crate) starting: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// How many clean-ups at open were started.
     #[cfg(test)]
     pub(crate) cleaners: std::sync::atomic::AtomicU32,
@@ -105,6 +125,9 @@ impl Extraction {
             slot,
             rebuilding: AtomicBool::new(false),
             inner: Mutex::default(),
+            started: Condvar::new(),
+            #[cfg(test)]
+            starting: Mutex::default(),
             #[cfg(test)]
             cleaners: std::sync::atomic::AtomicU32::new(0),
         })
@@ -144,48 +167,109 @@ impl Extraction {
         self.start();
     }
 
-    /// Start the queue, unless one runs, a rebuild has the index, the vault is closing
-    /// or there is no index.
+    fn extractor(&self) -> std::io::Result<Extractor> {
+        let vault = Arc::clone(&self.vault);
+        let extractor = Extractor::new(
+            self.workers.clone(),
+            index_dir_for(self.vault.root()),
+            Arc::clone(&self.vault) as Arc<dyn serat_core::AssetLocator>,
+            Limits::default(),
+        )?;
+        // Task #399: the cache makes no `.serat/` in an empty mount point.
+        Ok(extractor.confirm_folders_with(move || vault.check_folder_and_witness("")))
+    }
+
+    /// Start the queue, unless one runs or is being started, a rebuild has the index,
+    /// the vault is closing or there is no index.
     pub(crate) fn start(self: &Arc<Self>) {
-        let mut inner = self.lock();
-        if inner.closed || inner.paused || inner.running.is_some() {
-            return;
+        loop {
+            let at = {
+                let mut inner = self.lock();
+                if inner.closed
+                    || inner.paused
+                    || inner.running.is_some()
+                    || inner.starting.contains(&inner.stops)
+                {
+                    return;
+                }
+                let at = inner.stops;
+                inner.starting.push(at);
+                at
+            };
+            // Without the lock: this touches the drive, which may not answer.
+            let built = self.build(at);
+            let mut inner = self.lock();
+            let stale = inner.stops != at;
+            let thrown = match built {
+                Some(running) if !stale => {
+                    inner.running = Some(running);
+                    None
+                }
+                other => other,
+            };
+            drop(inner);
+            // Before a stop that waits for this start goes on.
+            if let Some(running) = thrown {
+                running.queue.shutdown();
+            }
+            let mut inner = self.lock();
+            if let Some(i) = inner.starting.iter().position(|&s| s == at) {
+                inner.starting.swap_remove(i);
+            }
+            drop(inner);
+            self.started.notify_all();
+            if !stale {
+                return;
+            }
         }
+    }
+
+    /// The queue for the index that is there now, unless a stop came since `at`.
+    fn build(&self, at: u64) -> Option<Running> {
         let writer = {
             let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             slot.as_ref().map(serat_index::IndexHandle::writer)
         };
         let (Some(writer), Some(publisher)) = (writer, self.publisher.upgrade()) else {
-            return;
+            return None;
         };
         let index_dir = index_dir_for(self.vault.root());
         let failed = |why: &dyn std::fmt::Display| {
             eprintln!("serat: extraction could not start: {why}");
-            publisher.set_extraction(ExtractionStatus::Unavailable {
-                reason: ExtractionReason::StartFailed,
-            });
+            let inner = self.lock();
+            if inner.stops == at {
+                publisher.set_extraction(ExtractionStatus::Unavailable {
+                    reason: ExtractionReason::StartFailed,
+                });
+            }
+            None
         };
-        let vault = Arc::clone(&self.vault);
-        let extractor = match Extractor::new(
-            self.workers.clone(),
-            index_dir.clone(),
-            Arc::clone(&self.vault) as Arc<dyn serat_core::AssetLocator>,
-            Limits::default(),
-        ) {
-            Ok(extractor) => Arc::new(
-                // Task #399: the cache makes no `.serat/` in an empty mount point.
-                extractor.confirm_folders_with(move || vault.check_folder_and_witness("")),
-            ),
+        #[cfg(test)]
+        {
+            let hook = self.starting.lock().expect("hook").clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let extractor = match self.extractor() {
+            Ok(extractor) => Arc::new(extractor),
             Err(err) => return failed(&err),
         };
         // Published before the queue runs, so that an `off` it finds is not overwritten.
-        publisher.set_extraction(if extractor.has_workers() {
+        let status = if extractor.has_workers() {
             ExtractionStatus::On
         } else {
             ExtractionStatus::Unavailable {
                 reason: ExtractionReason::WorkersMissing,
             }
-        });
+        };
+        {
+            let inner = self.lock();
+            if inner.stops != at {
+                return None;
+            }
+            publisher.set_extraction(status);
+        }
         let telling = self.publisher.clone();
         let options = QueueOptions {
             on_off: Some(Box::new(move |reason, detail| {
@@ -221,7 +305,7 @@ impl Extraction {
                 eprintln!("serat: the cache clean-up could not start: {err}");
             }
         }
-        inner.running = Some(Running { extractor, queue });
+        Some(Running { extractor, queue })
     }
 
     #[cfg(test)]
@@ -239,6 +323,11 @@ impl Extraction {
         let running = {
             let mut inner = self.lock();
             inner.paused = true;
+            inner.stops += 1;
+            let mut inner = self
+                .started
+                .wait_while(inner, |inner| inner.start_under_way())
+                .unwrap_or_else(PoisonError::into_inner);
             inner.running.take()
         };
         if let Some(running) = running {
@@ -252,6 +341,8 @@ impl Extraction {
         let running = {
             let mut inner = self.lock();
             inner.paused = true;
+            inner.stops += 1;
+            inner.left_behind = inner.stops;
             inner.running.take()
         };
         if let Some(running) = running {
@@ -275,9 +366,15 @@ impl Extraction {
     /// closing the index, so that it takes no time from that. Otherwise the clean-up
     /// is left to a later open.
     pub(crate) fn close(&self, deadline: Duration) -> Option<CleanUp> {
+        let until = Instant::now() + deadline;
         let running = {
             let mut inner = self.lock();
             inner.closed = true;
+            inner.stops += 1;
+            let (mut inner, _) = self
+                .started
+                .wait_timeout_while(inner, deadline, |inner| inner.start_under_way())
+                .unwrap_or_else(PoisonError::into_inner);
             inner.running.take()
         };
         let Running { extractor, queue } = running?;
@@ -297,7 +394,7 @@ impl Extraction {
             eprintln!("serat: extraction was stopped without a thread of its own: {err}");
             return None;
         }
-        match stopped.recv_timeout(deadline) {
+        match stopped.recv_timeout(until.saturating_duration_since(Instant::now())) {
             Ok(owed) => owed,
             Err(_) => {
                 eprintln!("serat: extraction did not stop within {deadline:?}; detached");
@@ -319,5 +416,45 @@ fn clean_up(extractor: &Extractor, live: &HashSet<ContentHash>, end: &dyn Fn() -
 fn clean_up_when_idle(gate: &IdleGate, extractor: &Extractor) {
     while gate.run_if_idle(|live, end| clean_up(extractor, live, end)) == Some(false) {
         std::thread::sleep(IDLE_POLL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serat_core::{AssetExtractor, VaultPath};
+
+    /// Task #399, rule 1: the cache makes no folder in an empty one that stands where a
+    /// vault with one proof was. The plain check would say yes there. (Windows refuses
+    /// the rename.)
+    #[cfg(unix)]
+    #[test]
+    fn the_cache_makes_nothing_in_an_empty_folder_in_the_vaults_place() {
+        let base = crate::test_temp_dir().join(format!("serat-cache-asks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, workers) = (base.join("vault"), base.join("workers"));
+        std::fs::create_dir_all(root.join(".serat")).expect("fixture");
+        std::fs::create_dir_all(&workers).expect("fixture");
+        // Enough to be installed: the entry's folders are made before it is started.
+        let worker = format!("serat-extract-pdf{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(workers.join(worker), "").expect("worker");
+        let _base = crate::TestDir::new(base.clone());
+
+        let vault = Arc::new(Vault::open(&root).expect("vault").without_identity());
+        let publisher = Arc::new(Publisher::new(
+            "v1".to_owned(),
+            Arc::new(crate::startup::Startup::begin()),
+            Arc::new(crate::state::Events::default()),
+        ));
+        let extraction = Extraction::new(vault, workers, &publisher, IndexHandleSlot::default());
+        let extractor = extraction.extractor().expect("extractor");
+
+        std::fs::rename(&root, base.join("away")).expect("move away");
+        std::fs::create_dir(&root).expect("the mount point");
+        let _ = extractor.extract(
+            &VaultPath::new("a.pdf").expect("path"),
+            ContentHash::from_hex(&"0".repeat(64)).expect("hash"),
+        );
+        assert!(std::fs::read_dir(&root).expect("dir").next().is_none());
     }
 }

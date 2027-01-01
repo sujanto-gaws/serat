@@ -543,6 +543,9 @@ pub(crate) struct OpenHooks {
     /// Runs on the thread that drops a lost folder's index handle, before the drop.
     #[cfg(test)]
     pub(crate) folder_drop: Option<crate::folder_watch::ProbeHook>,
+    /// Runs in a return of the vault folder, before its restart.
+    #[cfg(test)]
+    pub(crate) folder_restart: Option<crate::folder_watch::ProbeHook>,
     /// Runs between *This is my vault*'s look for the notes and its acceptance.
     #[cfg(test)]
     pub(crate) before_accept: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -1777,6 +1780,10 @@ impl AppState {
                 slot: slot_weak,
                 detached,
                 before_drop,
+                #[cfg(test)]
+                before_restart: self.hooks.folder_restart.clone(),
+                #[cfg(not(test))]
+                before_restart: None,
             },
             timing,
             probe,
@@ -2106,6 +2113,17 @@ impl AppState {
         let guard = self.open_lock();
         let open = guard.as_ref().ok_or_else(Self::not_open)?;
         let vault = &open.vault;
+
+        // As `create_folder` refuses (#399): a note under `.serat/` would make an empty
+        // folder at the vault's path pass as the vault, and no walk would show the note.
+        if path
+            .parent()
+            .is_some_and(|parent| vault.ignore_rules().is_ignored_dir_chain(parent))
+        {
+            return Err(IpcError::NotWritable {
+                path: path.to_string(),
+            });
+        }
 
         // #399: no new note while the folder is lost.
         if base_hash.is_none() {
@@ -3256,13 +3274,18 @@ impl AppState {
                 .as_ref()
                 .filter(|open| open.publisher.vault_id() == args.vault_id)
                 .ok_or_else(Self::not_open)?;
-            // #399: no try while the folder is lost, which would create `.serat/` there.
-            if let Some(problem) = open.publisher.vault_folder() {
-                open.folder.check_now();
-                return Err(folder_lost(&open.vault, problem));
-            }
             RestartParts::of(open, &self.detached, self.actor_deadline)
         };
+        // A return that is under way ends first, and has then said `Opening`.
+        let publisher = Arc::clone(&parts.publisher);
+        let _one = publisher.restarting();
+        // #399: no try while the folder is lost, which would create `.serat/` there.
+        if let Some(problem) = publisher.vault_folder() {
+            if let Some(open) = self.open_lock().as_ref() {
+                open.folder.check_now();
+            }
+            return Err(folder_lost(&parts.vault, problem));
+        }
         if !matches!(
             parts.publisher.status().state,
             IndexState::Unavailable { .. }

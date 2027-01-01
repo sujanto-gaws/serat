@@ -83,6 +83,8 @@ pub(crate) struct Parts {
     pub(crate) detached: Arc<DetachedWriters>,
     /// A test's stand-in for a drive that does not let an index handle go.
     pub(crate) before_drop: Option<ProbeHook>,
+    /// A test's hold on a return, between the state being cleared and the restart.
+    pub(crate) before_restart: Option<ProbeHook>,
 }
 
 /// The open vault's end of the watch. Dropping it ends both threads.
@@ -309,6 +311,8 @@ impl Watch {
         if publisher.is_retired() {
             return;
         }
+        // Held until `Opening` is said: *Try again* waits, and then has nothing to do.
+        let _one = publisher.restarting();
         // The marks of the loss come off only with the token (rules 4 and 5).
         if let Some(editor) = self.parts.editor.upgrade() {
             editor.folder_back(token_found);
@@ -321,6 +325,9 @@ impl Watch {
         // opening.
         let vault = self.parts.vault.upgrade();
         let earlier = vault.and_then(|v| self.parts.detached.live(v.identity()));
+        if let Some(hook) = &self.parts.before_restart {
+            hook();
+        }
         restart_index(&parts, SeratIndexOpen::default(), earlier);
         if let Some(tree) = self.parts.tree.upgrade() {
             tree.folder_back();

@@ -267,6 +267,9 @@ pub trait Live: Send + Sync {
     }
 }
 
+/// How long a new watch that the folder's check refused waits for its next try.
+const REWATCH_AGAIN: Duration = Duration::from_millis(250);
+
 /// The longest the consumer sleeps between turns.
 const IDLE_TICK: Duration = Duration::from_millis(50);
 
@@ -300,25 +303,31 @@ fn run<F: Fn(Stage)>(
     //    reported as data loss when in fact there is no consumer yet (P0 finding F-11
     //    is about the recovery path; this is about not manufacturing the condition).
     let mut next_due: Option<Instant> = None;
+    // A new watch that could not be started yet is not tried again before this.
+    let mut rewatch_after = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         #[cfg(test)]
         if watch.end.load(Ordering::SeqCst) {
             drop(watcher.take());
             watch.end.store(false, Ordering::SeqCst);
         }
-        if watch.asked.swap(false, Ordering::SeqCst)
+        if Instant::now() >= rewatch_after && watch.asked.swap(false, Ordering::SeqCst) {
             // #399's check, so that a folder that came back with another identity and
             // this session's token is watched again.
-            && vault.check_folder("").is_ok()
-        {
-            // The token is written again if it is gone (#399, rule 4), with the pause
-            // its thread keeps.
-            token.wake();
-            // Watch first, then compare: nothing falls between the two.
-            drop(watcher.take());
-            watcher = start();
-            if let Some(live) = live {
-                live.rewatched();
+            if vault.check_folder("").is_ok() {
+                // The token is written again if it is gone (#399, rule 4), with the
+                // pause its thread keeps.
+                token.wake();
+                // Watch first, then compare: nothing falls between the two.
+                drop(watcher.take());
+                watcher = start();
+                if let Some(live) = live {
+                    live.rewatched();
+                }
+            } else {
+                // Kept: the folder's check once a second may never see so short a gap.
+                watch.ask();
+                rewatch_after = Instant::now() + REWATCH_AGAIN;
             }
         }
         let wait = next_due.map_or(IDLE_TICK, |due| {
@@ -453,6 +462,51 @@ mod tests {
             cost < Duration::from_millis(100),
             "spawning the vault thread blocked the caller for {cost:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[derive(Default)]
+    struct Rewatched(std::sync::atomic::AtomicUsize);
+
+    impl Live for Rewatched {
+        fn path_changed(&self, _path: &VaultPath) {}
+        fn rescan_required(&self) {}
+        fn rewatched(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// #399: a new watch asked for while the folder is away for that moment is started
+    /// once it is back. (Windows refuses the rename.)
+    #[cfg(unix)]
+    #[test]
+    fn a_watch_asked_for_while_the_folder_is_away_is_started_later() {
+        let dir = fixture("rewatch-away");
+        let away = dir.with_extension("away");
+        let _ = std::fs::remove_dir_all(&away);
+        let vault = Arc::new(Vault::open(&dir).expect("open"));
+        let live = Arc::new(Rewatched::default());
+        let registered = Arc::new(Latch::default());
+        let latch = Arc::clone(&registered);
+        let mut thread = VaultThread::spawn_with(
+            vault,
+            move |_| latch.set(),
+            Some(Arc::clone(&live) as Arc<dyn Live>),
+        )
+        .expect("spawn");
+        assert!(registered.wait(Duration::from_secs(10)));
+
+        std::fs::rename(&dir, &away).expect("move away");
+        thread.rewatch().ask();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(live.0.load(Ordering::SeqCst), 0);
+        std::fs::rename(&away, &dir).expect("move back");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while live.0.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "the request was lost");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        thread.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

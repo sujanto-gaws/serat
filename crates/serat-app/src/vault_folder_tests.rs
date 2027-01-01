@@ -1317,3 +1317,89 @@ fn keep_mine_in_an_accepted_folder_ends_the_conflict() {
     assert_ne!(saved, base);
     a_later_change_is_merged(&open, &saved);
 }
+
+/// #399: no note under a folder that is ignored, as for a new folder. One under
+/// `.serat/` would make an empty mount point pass as the vault. The watch never looks.
+#[test]
+fn no_note_is_written_under_an_ignored_folder() {
+    let hour = Duration::from_secs(3600);
+    let open = Open::new(
+        "ignored",
+        OpenHooks {
+            folder_timing: Some((hour, hour)),
+            ..OpenHooks::default()
+        },
+    );
+    let write = |path: &str| {
+        open.state.write_file(WriteFileArgs {
+            path: path.into(),
+            text: "x".into(),
+            base_hash: None,
+        })
+    };
+    for path in [".serat/x.md", ".SERAT/x.md", "a/.obsidian/x.md"] {
+        let answer = write(path);
+        assert!(
+            matches!(answer, Err(IpcError::NotWritable { .. })),
+            "{path}: {answer:?}"
+        );
+    }
+    open.move_away();
+    std::fs::create_dir(&open.root).expect("the mount point");
+    write(".serat/x.md").expect_err("refused");
+    assert!(is_empty(&open.root));
+}
+
+struct Counted(Arc<AtomicUsize>);
+
+impl IndexOpen for Counted {
+    fn open(&mut self, _root: &Path, _dir: &Path, _publish: &dyn Fn(IndexState)) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn into_handle(self) -> Option<serat_index::IndexHandle> {
+        None
+    }
+
+    fn install_commit_observer(&mut self, observer: serat_index::CommitObserver) {
+        let _ = observer;
+    }
+
+    fn expect_folder(&mut self, vault: Arc<serat_vault::Vault>) {
+        let _ = vault;
+    }
+}
+
+/// #399: *Try again* pressed during a return starts no second restart.
+#[test]
+fn a_try_during_a_return_starts_nothing_of_its_own() {
+    let reached = Arc::new(AtomicUsize::new(0));
+    let hook = Arc::clone(&reached);
+    let open = Open::new(
+        "try-in-return",
+        OpenHooks {
+            folder_timing: Some((EVERY, Duration::from_secs(30))),
+            folder_restart: Some(Arc::new(move || {
+                hook.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_secs(1));
+            })),
+            ..OpenHooks::default()
+        },
+    );
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    open.move_back();
+    wait_until("the return", || reached.load(Ordering::SeqCst) > 0);
+    let opens = Arc::new(AtomicUsize::new(0));
+    open.state
+        .retry_index_with(
+            &RetryIndexArgs {
+                vault_id: open.vault_id.clone(),
+            },
+            Counted(Arc::clone(&opens)),
+        )
+        .expect("try");
+    open.ready();
+    std::thread::sleep(EVERY * 4);
+    assert_eq!(opens.load(Ordering::SeqCst), 0);
+}
