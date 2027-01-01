@@ -33,7 +33,9 @@ import CloudGlyph from "@/hydrate/CloudGlyph.vue";
 import TreeContextMenu, { type MenuItem } from "@/tree/TreeContextMenu.vue";
 import { chordGlyphs, chordSpoken, COMMANDS_KEY, type CommandContextInfo } from "@/editor/commands";
 import { detectPlatform } from "@/editor/codemirrorSetup";
-import { insertLinkText, isNameUnique, navigate, TREE_STOPPED_TEXT, visibleWindow } from "@/tree/treeLogic";
+import { FILE_DRAG, writeLink, type LinkFile } from "@/editor/linkText";
+import { TREE_INSERT_LINK_ID } from "@/tree/insertLinkCommand";
+import { dragText, isNameUnique, linkFileOf, navigate, TREE_STOPPED_TEXT, visibleWindow } from "@/tree/treeLogic";
 import { childPath, displayName, matchRange, TreeModel, type TreeRow } from "@/tree/treeModel";
 
 const props = withDefaults(
@@ -79,7 +81,8 @@ const registry = inject(COMMANDS_KEY, null);
 
 const emit = defineEmits<{
   open: [payload: { path: string; newTab: boolean; keepFocus: boolean }];
-  "insert-link": [payload: { path: string; text: string }];
+  /** `stay`: asked from the menu, so focus stays in the tree. */
+  "insert-link": [file: LinkFile, stay: boolean];
   rename: [payload: { path: string }];
   /** A pending (not yet listed) folder was selected: the context pane says "Listing…". `null` clears it. */
   "pending-listing": [path: string | null];
@@ -345,8 +348,9 @@ function onRowClick(row: TreeRow, event?: MouseEvent): void {
 
 function onDragStart(event: DragEvent, row: TreeRow): void {
   if (row.kind === "dir" || !event.dataTransfer) return;
-  // The editor accepts a dropped `text/plain` natively and inserts it at the drop point.
-  event.dataTransfer.setData("text/plain", insertLinkText(row, isNameUnique(model, row.name)));
+  // The editor takes the first and writes as *Insert link* does; the second is for other programs.
+  event.dataTransfer.setData(FILE_DRAG, JSON.stringify(linkFileOf(row)));
+  event.dataTransfer.setData("text/plain", dragText(row, isNameUnique(model, row.name)));
   event.dataTransfer.effectAllowed = "copy";
 }
 
@@ -367,13 +371,22 @@ function insertLinkUnavailable(ctx: CommandContextInfo): string | null {
   const el = container.value;
   if (!el || !ctx.focus || !el.contains(ctx.focus)) return "Focus the file tree first";
   const row = rows.value.find((r) => r.path === focusedPath.value);
-  return row && row.kind !== "dir" ? null : "Select a file in the tree first";
+  if (!row || row.kind === "dir") return "Select a file in the tree first";
+  const refused = certainlyRefused(row);
+  if (refused === null) return null;
+  return props.openPath === null ? "Open a note first" : `Cannot be linked: ${refused}`;
+}
+
+/** Why no link to the row can be written, where its name and path alone show it; nothing is asked (#436). */
+function certainlyRefused(row: TreeRow): string | null {
+  const written = writeLink(linkFileOf(row));
+  return "refused" in written ? written.refused.reason : null;
 }
 
 /** Runs Insert link for the selected row (the registry command's `exec`). */
 function insertLinkSelected(): void {
   const row = rows.value.find((r) => r.path === focusedPath.value);
-  if (row && row.kind !== "dir") emit("insert-link", { path: row.path, text: insertLinkText(row, isNameUnique(model, row.name)) });
+  if (row && row.kind !== "dir") emit("insert-link", linkFileOf(row), false);
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -381,7 +394,10 @@ function onKeydown(event: KeyboardEvent): void {
   const scoped = registry?.matchContext("tree", event, isMac.value);
   if (scoped) {
     event.preventDefault();
-    void registry?.execute(scoped.id, null);
+    // A greyed command does not run, and the chord is to say why on the strip: the host words it.
+    const row = rows.value.find((r) => r.path === focusedPath.value);
+    if (scoped.id === TREE_INSERT_LINK_ID && row && row.kind !== "dir" && certainlyRefused(row) !== null) insertLinkSelected();
+    else void registry?.execute(scoped.id, null);
     return;
   }
   const action = navigate(rows.value, focusedPath.value, {
@@ -560,8 +576,10 @@ const menuItems = computed<MenuItem[]>(() => {
   const items: MenuItem[] = [];
   if (row && row.kind !== "dir") {
     const covered = props.insertBlocked?.() ?? null;
-    const can = covered === null && props.openPath !== null;
-    items.push({ id: "insert-link", label: "Insert link", enabled: can, reason: covered ?? "Open a note first to insert a link." });
+    const refused = certainlyRefused(row);
+    const can = covered === null && props.openPath !== null && refused === null;
+    const why = covered ?? (props.openPath === null ? "Open a note first to insert a link." : `Cannot be linked: ${refused}`);
+    items.push({ id: "insert-link", label: "Insert link", enabled: can, reason: why });
   }
   items.push(
     {
@@ -593,7 +611,7 @@ function onMenuSelect(id: string): void {
   if (!row) return;
   const dir = row.kind === "dir" ? row.path : row.dir;
   if (id === "insert-link") {
-    emit("insert-link", { path: row.path, text: insertLinkText(row, isNameUnique(model, row.name)) });
+    emit("insert-link", linkFileOf(row), true);
     focusTree();
   } else if (id === "new-note") startCreate("note", dir);
   else if (id === "new-folder") startCreate("folder", dir);
