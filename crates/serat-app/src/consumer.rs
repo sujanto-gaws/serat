@@ -2167,8 +2167,7 @@ mod tests {
         indexer.window_opened(serat_index::rebuild::now_ms());
         indexer.walk_started();
         indexer.catch_up(&walk(&indexer));
-        let changed = hash_of(&dir, "a.md").expect("indexed") != before;
-        changed
+        hash_of(&dir, "a.md").expect("indexed") != before
     }
 
     #[test]

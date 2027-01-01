@@ -791,6 +791,15 @@ fn a_rebuild_on_a_full_disk_ends_unavailable_and_a_retry_gives_every_note() {
     let full = serat_index::rebuild::fill_disk(&database(&dir));
     let from = length(&log);
     state.rebuild_index().expect_err("no room");
+    // Counted from the start of the rebuild: a status of the index before it can
+    // arrive late, under load.
+    let rebuilding = log.lock().expect("log")[from..]
+        .iter()
+        .position(|seen| {
+            matches!(seen, Seen::Status(s) if matches!(s.state, IndexState::Rebuilding { .. }))
+        })
+        .expect("rebuilding");
+    let from = from + rebuilding;
     message(ending(&log, from));
     assert!(
         statuses_from(&log, from)
