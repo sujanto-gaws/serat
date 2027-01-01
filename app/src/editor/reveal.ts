@@ -32,6 +32,7 @@ import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewU
 import { SafeWidget } from "@/editor/safeWidget";
 
 import { SERAT_REVEALABLE_NODE_TYPES } from "@/editor/mdExtensions";
+import { definitionsField, isLink } from "@/editor/linkDefinitions";
 import { destinationNode } from "@/editor/linkDestination";
 
 export interface Span {
@@ -190,7 +191,12 @@ export function scanReveal(state: EditorState, ranges: readonly Span[], selected
         const linkParent = parent?.name === "Link" || parent?.name === "Image";
         const isLinkUrl =
           linkParent && (name === "LinkTitle" || (name === "URL" && destinationNode(parent!)?.from === node.from));
-        const isStandard = isStandardMarkNode(name) || isLinkUrl;
+        // Brackets around text that is no link are text (#448). A reference's `[label]` goes with its brackets.
+        let isStandard = isStandardMarkNode(name) || isLinkUrl;
+        if (linkParent && (name === "LinkMark" || name === "LinkLabel")) {
+          const defined = state.field(definitionsField, false)?.counts;
+          isStandard = isLink(parent!, (f, t) => state.sliceDoc(f, t), (label) => defined?.has(label) ?? false);
+        }
         if (!isCustom && !isStandard) {
           return;
         }
