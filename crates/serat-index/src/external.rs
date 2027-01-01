@@ -191,6 +191,20 @@ impl Reconciler {
         }
     }
 
+    /// The one way the reconciler sends: nothing while a batch is held, so that the
+    /// held list does not grow with each round (#423).
+    fn send(&self, op: IndexOp) -> Result<(), IndexError> {
+        self.stop_if_held()?;
+        self.writer.submit_blocking(op)
+    }
+
+    fn stop_if_held(&self) -> Result<(), IndexError> {
+        if self.writer.holding() {
+            return Err(IndexError::Holding);
+        }
+        Ok(())
+    }
+
     fn reader(&self) -> Result<Leased, IndexError> {
         let conn = Leased::new(&self.db, || schema::open(&self.db))?;
         conn.pragma_update(None, "query_only", true)
@@ -302,8 +316,7 @@ impl Reconciler {
                 if removed.insert(victim.clone()) {
                     self.pace(&outcome, &mut flushed)?;
                     self.health.set_round_phase(RoundPhase::Submit);
-                    self.writer
-                        .submit_blocking(IndexOp::Remove { path: victim })?;
+                    self.send(IndexOp::Remove { path: victim })?;
                     outcome.removed += 1;
                 }
             }
@@ -407,6 +420,8 @@ impl Reconciler {
     /// per `BATCH_SIZE` submits leaves the rest of the depth to saves, at the cost of
     /// a round trip per batch.
     fn pace(&self, outcome: &Outcome, flushed: &mut usize) -> Result<(), IndexError> {
+        // Asked before the next file is read, not after it.
+        self.stop_if_held()?;
         let submitted = outcome.upserted + outcome.removed + outcome.touched;
         if submitted >= *flushed + crate::writer::BATCH_SIZE {
             self.health.set_round_phase(RoundPhase::Flush);
@@ -478,7 +493,7 @@ impl Reconciler {
                     // delete.
                     if gone == Gone::NotFound {
                         if known.is_some() {
-                            self.writer.submit_blocking(IndexOp::Remove {
+                            self.send(IndexOp::Remove {
                                 path: entry.path.clone(),
                             })?;
                             outcome.removed += 1;
@@ -496,7 +511,7 @@ impl Reconciler {
                         && entry.kind == NoteKind::Asset
                         && known.as_ref().is_some_and(|row| !row.local)
                     {
-                        self.writer.submit_blocking(IndexOp::Remove {
+                        self.send(IndexOp::Remove {
                             path: entry.path.clone(),
                         })?;
                         outcome.removed += 1;
@@ -528,7 +543,11 @@ impl Reconciler {
         leftover.sort();
         for path in leftover {
             if let Ok(path) = VaultPath::new(&path) {
-                self.writer.submit_blocking(IndexOp::Remove { path })?;
+                // Paced like the walk: a mass delete would otherwise fill the writer's
+                // queue, and a save made meanwhile be refused (#433).
+                self.pace(&outcome, &mut flushed)?;
+                self.health.set_round_phase(RoundPhase::Submit);
+                self.send(IndexOp::Remove { path })?;
                 outcome.removed += 1;
             }
         }
@@ -538,7 +557,7 @@ impl Reconciler {
     /// Submit the row by name only of a note the disk refused.
     fn not_readable(&self, path: &VaultPath, size: u64, mtime_ms: i64) -> Result<(), IndexError> {
         self.health.set_round_phase(RoundPhase::Submit);
-        self.writer.submit_blocking(IndexOp::UpsertNotReadable {
+        self.send(IndexOp::UpsertNotReadable {
             path: path.clone(),
             size,
             mtime_ms,
@@ -560,7 +579,7 @@ impl Reconciler {
             outcome.unchanged = 1;
         } else {
             self.health.set_round_phase(RoundPhase::Submit);
-            self.writer.submit_blocking(IndexOp::UpsertNotLocal {
+            self.send(IndexOp::UpsertNotLocal {
                 path: path.clone(),
                 kind,
                 size,
@@ -648,7 +667,7 @@ impl Reconciler {
             outcome.unchanged = 1;
             if row.mtime != loaded.meta.mtime_ms {
                 self.health.set_round_phase(RoundPhase::Submit);
-                self.writer.submit_blocking(IndexOp::TouchMtime {
+                self.send(IndexOp::TouchMtime {
                     path: path.clone(),
                     hash,
                     mtime_ms: loaded.meta.mtime_ms,
@@ -660,7 +679,7 @@ impl Reconciler {
         self.health.set_round_phase(RoundPhase::Parse);
         let (op, _, refused) = build_op(parser, path, loaded);
         self.health.set_round_phase(RoundPhase::Submit);
-        self.writer.submit_blocking(op)?;
+        self.send(op)?;
         outcome.upserted = 1;
         outcome.unparsed = usize::from(refused);
         Ok(Step::Done(outcome))
@@ -864,7 +883,7 @@ impl ChangeSignal {
 /// The integration tests' stubs, shared (they use `serat_core` and `std::fs` only).
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
-mod support;
+pub(crate) mod support;
 
 #[cfg(test)]
 mod tests {
@@ -919,6 +938,60 @@ mod tests {
             self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.inner.load(path)
         }
+    }
+
+    /// TC-240 in this crate alone: rounds started again and again behind a held batch
+    /// send nothing, and the list stays as long as one round left it.
+    #[test]
+    fn rounds_behind_a_held_batch_read_nothing_and_add_nothing() {
+        const FILES: usize = 400;
+        let dir = tempfile::tempdir().expect("temp");
+        let root = dir.path().join("vault");
+        let index = dir.path().join("index");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let name = |i| root.join(format!("n{i:03}.md"));
+        for i in 0..FILES {
+            std::fs::write(name(i), "# A\n").expect("write");
+        }
+        let source = CountingSource {
+            inner: DiskVault::new(&root),
+            loads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let parser = LineParser::default();
+        crate::rebuild::rebuild(&source, &parser, &root, &index).expect("rebuild");
+        let applied: std::sync::Arc<std::sync::atomic::AtomicUsize> = std::sync::Arc::default();
+        let count = std::sync::Arc::clone(&applied);
+        let observer = crate::CommitObserver::new(move |batch| {
+            count.fetch_add(batch.ops, std::sync::atomic::Ordering::SeqCst);
+        });
+        let handle = IndexHandle::open_observed(&index, Some(observer)).expect("open");
+        for i in 0..FILES {
+            std::fs::write(name(i), "# A, edited, and longer\n").expect("edit");
+        }
+        let entries = source.entries().expect("walk");
+        let reconciler = Reconciler::new(&handle);
+        let round =
+            || reconciler.catch_up(&source, &parser, &entries, CatchUp::PathsAndMtime, None);
+        let loads = || source.loads.load(std::sync::atomic::Ordering::SeqCst);
+        handle.fault_injector().fail_every_commit_with(13);
+        assert!(round().is_err());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !handle.writer_status().holding() {
+            assert!(Instant::now() < deadline, "not held");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        let read = loads();
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            assert_eq!(round().map(|_| ()), Err(IndexError::Holding));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(loads(), read, "a held round read a file");
+        handle.fault_injector().stop_failing();
+        handle.writer().flush().expect("stored");
+        let stored = applied.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(stored <= FILES, "{stored} operations");
     }
 
     /// A source whose `load` parks until released, to hold `index_paths` mid-round.
@@ -1135,6 +1208,102 @@ mod tests {
             "accepted {accepted} saves before the refusal"
         );
         drop(held);
+        handle.close().expect("close");
+    }
+
+    /// [`held_writer_fixture`], indexed, and then every note but `a.md` deleted outside
+    /// Serat. `GONE` is more than the channel holds.
+    fn deleted_outside_fixture() -> (tempfile::TempDir, DiskVault, IndexHandle, Vec<SourceEntry>) {
+        let (dir, source, handle, entries) = held_writer_fixture(GONE);
+        let parser = LineParser::default();
+        Reconciler::new(&handle)
+            .catch_up(&source, &parser, &entries, CatchUp::PathsAndMtime, None)
+            .expect("index them");
+        std::fs::remove_dir_all(dir.path().join("vault/bulk")).expect("delete");
+        let entries = source.entries().expect("walk");
+        (dir, source, handle, entries)
+    }
+
+    const GONE: usize = 1_100;
+
+    /// Until the round waits for the writer. The bound only ends a test that is going
+    /// to fail: an unpaced round blocks on a full channel and never gets there.
+    fn until_it_flushes(health: &crate::checkpoint::WalHealth) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !health.last_phase_is_flush() {
+            assert!(Instant::now() < deadline, "the removals are not paced");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn rows(dir: &tempfile::TempDir) -> i64 {
+        let conn = schema::open(&crate::index_path(&dir.path().join("index"))).expect("open");
+        conn.query_row("SELECT count(*) FROM notes", [], |row| row.get(0))
+            .expect("count")
+    }
+
+    /// Task #433 (ADR-0011 item 4): the removals a comparison sends after its walk are
+    /// paced too, so a save is accepted however many files are gone.
+    #[test]
+    fn a_mass_delete_leaves_the_channel_to_saves() {
+        let (dir, source, handle, entries) = deleted_outside_fixture();
+        let parser = LineParser::default();
+        let health = handle.wal_health();
+        let held = handle.fault_injector().hold();
+        let writer = handle.writer();
+        let reconciler = Reconciler::new(&handle);
+        // The setup's own catch-up left the phase at `Flush`.
+        health.set_round_phase(RoundPhase::Lookup);
+
+        let outcome = std::thread::scope(|scope| {
+            let catch_up = scope.spawn(|| {
+                reconciler.catch_up(&source, &parser, &entries, CatchUp::PathsAndMtime, None)
+            });
+            until_it_flushes(&health);
+            let saved = save_a(&writer, &source, &parser, 50);
+            drop(held);
+            assert_eq!(saved, (50, 0), "(accepted, refused)");
+            catch_up.join().expect("the catch-up thread panicked")
+        });
+        assert_eq!(outcome.expect("catch up").removed, GONE);
+        assert_eq!(rows(&dir), 1);
+        handle.close().expect("close");
+    }
+
+    /// Task #433: a writer that stops between two rounds of removals loses none of
+    /// them. The next comparison finds the rows that are left.
+    #[test]
+    fn removals_cut_off_by_a_close_are_made_by_the_next_comparison() {
+        let (dir, source, handle, entries) = deleted_outside_fixture();
+        let parser = LineParser::default();
+        let health = handle.wal_health();
+        let held = handle.fault_injector().hold();
+        let writer = handle.writer();
+        let reconciler = Reconciler::new(&handle);
+        health.set_round_phase(RoundPhase::Lookup);
+
+        let cut_off = std::thread::scope(|scope| {
+            let catch_up = scope.spawn(|| {
+                reconciler.catch_up(&source, &parser, &entries, CatchUp::PathsAndMtime, None)
+            });
+            until_it_flushes(&health);
+            writer.queue_stop();
+            drop(held);
+            catch_up.join().expect("the catch-up thread panicked")
+        });
+        assert!(cut_off.is_err(), "{cut_off:?}");
+        drop(handle);
+        let left = rows(&dir);
+        assert!(
+            left > 1,
+            "{left} rows: the writer was not stopped in the middle"
+        );
+
+        let handle = IndexHandle::open(&dir.path().join("index")).expect("reopen");
+        Reconciler::new(&handle)
+            .catch_up(&source, &parser, &entries, CatchUp::PathsAndMtime, None)
+            .expect("next comparison");
+        assert_eq!(rows(&dir), 1);
         handle.close().expect("close");
     }
 

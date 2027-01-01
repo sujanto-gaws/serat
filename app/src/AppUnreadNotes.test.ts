@@ -786,3 +786,109 @@ describe("Esc after the palette command, from the editor", () => {
     expect(editor.getView().hasFocus).toBe(true);
   });
 });
+
+const UNAVAILABLE = { kind: "unavailable", message: "x", path: "/p" };
+const REBUILDING = { kind: "rebuilding", reason: "user_requested", done: 1, total: 2, walk_complete: true };
+
+// Code review of version 20 (#402; NFR-USE-01): the strip's button that goes does not take the focus to <body>.
+describe("a strip button that goes while it has the focus", () => {
+  const focusOn = (id: string) => {
+    const at = find(id).element as HTMLElement;
+    at.focus();
+    expect(document.activeElement).toBe(at);
+  };
+  const kept = (id: string) => {
+    expect(find(id).exists()).toBe(false);
+    expect(document.activeElement).not.toBe(document.body);
+  };
+
+  it.each([
+    ["the index goes off", () => status({}, UNAVAILABLE)],
+    ["a rebuild starts", () => status({}, REBUILDING)],
+    ["the count falls to 0", () => status({ unread_notes: 0 })],
+  ])("notes not read, when %s", async (_, go) => {
+    await status({ unread_notes: 3 });
+    focusOn("refused-names");
+    await go();
+    await wait();
+    kept("refused-names");
+  });
+
+  it("files online only, when the count falls to 0", async () => {
+    await status({ not_local: 2 });
+    focusOn("not-local-count");
+    await status({ not_local: 0 });
+    await wait();
+    kept("not-local-count");
+  });
+
+  it("leaves focus elsewhere where it is", async () => {
+    await status({ unread_notes: 3, not_local: 2 });
+    focusOn("theme-switch");
+    await status({ unread_notes: 0, not_local: 0 });
+    await wait();
+    expect(document.activeElement).toBe(find("theme-switch").element);
+  });
+});
+
+// unread-notes.md (#402, #394; NFR-USE-02): only a count that differs from the last one known is spoken.
+describe("what the strip item says aloud", () => {
+  const spoken = async (facts: Facts, state?: Record<string, unknown>) => {
+    await status(facts, state);
+    await wait(1100);
+    return said();
+  };
+
+  it("is left as it was by a count that goes absent and comes back the same", async () => {
+    const first = await spoken({ unread_notes: 3, refused_names: 1 });
+    expect(first).toBe("1 name, 3 notes left out");
+    expect(await spoken({ refused_names: 1 }, REBUILDING)).toBe(first);
+    expect(button().text()).toContain("1 name not shown"); // the button follows all the same
+    expect(button().text()).not.toContain("notes");
+    expect(await spoken({ unread_notes: 3, refused_names: 1 })).toBe(first);
+    expect(await spoken({ unread_notes: 2, refused_names: 1 })).toBe("1 name, 2 notes left out");
+  });
+
+  it("is left as it was with notes alone, the button gone, and a different number is spoken after", async () => {
+    expect(await spoken({ unread_notes: 3 })).toBe("3 notes not read");
+    expect(await spoken({}, UNAVAILABLE)).toBe("3 notes not read");
+    expect(button().exists()).toBe(false);
+    expect(await spoken({ unread_notes: 1 })).toBe("1 note not read");
+    expect(await spoken({ unread_notes: 0 })).toBe("");
+  });
+
+  it("speaks the names when they change with the notes not counted, and not the old number of notes", async () => {
+    await spoken({ unread_notes: 3, refused_names: 1 });
+    expect(await spoken({ refused_names: 2 }, REBUILDING)).toBe("2 names not shown");
+    expect(await spoken({ unread_notes: 3, refused_names: 2 })).toBe("2 names not shown");
+  });
+
+  it("forgets the last counts with the vault", async () => {
+    await spoken({ unread_notes: 3 });
+    emit("vault://opened", { vault_id: "v2", vault: "/w", root: "/w", name: "w" });
+    await wait(1100);
+    expect(said()).toBe("");
+    emit("index://status", { vault_id: "v2", state: { kind: "ready", note_count: 3 }, unread_notes: 3 });
+    await wait(1100);
+    expect(said()).toBe("3 notes not read");
+  });
+});
+
+// unread-notes.md (#402, #394): why none is counted, while search is off and otherwise.
+describe("notes not counted", () => {
+  it.each([
+    ["off", UNAVAILABLE, "Notes are not counted while search is off"],
+    ["being rebuilt", REBUILDING, "Notes are not counted yet"],
+  ])("with the index %s, the palette and the panel say why", async (_, state, why) => {
+    await status({ refused_names: 1 }, state);
+    expect(await palette("Show notes Serat could not read")).toBe(why);
+    await wrapper.find('[data-testid="command-palette"] input').trigger("keydown", { key: "Escape" });
+    await wait(200);
+    await status({ unread_notes: 3, refused_names: 1 });
+    await openPanel();
+    await status({ refused_names: 1 }, state);
+    await wait(600);
+    expect(find("unread-uncounted").text()).toBe(`${why}.`);
+    expect(find("refused-panel-status").text()).toContain(`${why}.`);
+  });
+});

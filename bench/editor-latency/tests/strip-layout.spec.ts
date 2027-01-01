@@ -14,8 +14,8 @@ const ORIGIN = "http://serat.test";
 /** `all`: every fact of the acceptance's "All of today's facts". `paged`: the same, with more online-only files
  * than one page holds. `notsaved`: the same, the write failing on
  * I/O. `clean`: index ready and the theme. `off`: `all` with the index unavailable (#394). `unread`: `all` with notes
- * Serat could not read as well (#402); `query`: a note with a query result. `bom`: a note that starts with a byte
- * order mark, whose saves succeed (#428). */
+ * Serat could not read as well (#402); `query`: a note with a query result; `rows`: files in the tree. `bom`: a note
+ * that starts with a byte order mark, whose saves succeed (#428). */
 type Scenario = "all" | "paged" | "notsaved" | "clean" | "off" | "unread" | "query" | "rows" | "bom";
 
 /** Runs in the page before the bundle: the backend, as far as the strip needs it. */
@@ -46,6 +46,7 @@ function mock(scenario: Scenario): void {
     Object.assign(status, { refused_names: 3, not_local: 2, extraction: { state: "off", reason: "confinement_unavailable" } });
   }
   if (scenario === "unread") Object.assign(status, { unread_notes: 3 });
+  w.__status = status;
   const long = "a-single-unbroken-file-name-".repeat(5);
   const answers: Record<string, unknown> = {
     index_status: status,
@@ -2008,3 +2009,146 @@ test("compare: a change under the view moves no button, and Show newer text keep
   await expect(show).toHaveCount(0);
   expect((await places())[0]).toBe(0);
 });
+
+// "Search is behind" (#423; index-state-copy.md), TC-232: the item in the crowded strip and below the compact width.
+const fallBehind = async (page: Page, behind: string | null = "locked") => {
+  await page.evaluate((cause) => (window as any).__emit("index://status", { ...(window as any).__status, behind: cause }), behind);
+  await settled(page);
+};
+/** The not-saved lines that stand: their words and widths. */
+const allNotSaved = (page: Page) =>
+  page.locator(".statusbar .save-failure, .statusbar .save-blocked").evaluateAll((lines) =>
+    lines.map((e) => ({ words: e.textContent, width: e.getBoundingClientRect().width })),
+  );
+const uncut = (page: Page, selector: string) => page.locator(selector).evaluate((e) => e.scrollWidth <= e.clientWidth);
+
+// `clean`: nothing unsaved, the full words. `notsaved` and `all` (changed on disk): "Search behind" at every width.
+for (const scenario of ["clean", "notsaved", "all"] as const) {
+  test(`search behind: the item is never cut and takes nothing from a not-saved line (${scenario})`, async ({ page }) => {
+    await open(page, scenario, 1280);
+    const toggle = page.getByTestId("behind-toggle");
+    for (const width of [1400, 1280, 1200, 1162, 1000, 720, 719, 640, 400, 240]) {
+      const at = `at ${width}`;
+      await fallBehind(page, null);
+      await resize(page, width);
+      const before = await allNotSaved(page);
+      expect(before.length > 0, at).toBe(scenario !== "clean");
+      // Without the item: below the narrowest window the app is laid out for, some of the strip is outside anyway.
+      const wrong = (await strip(page)).wrong;
+      await fallBehind(page);
+      await expect(page.getByTestId("index-state"), at).toHaveCount(0);
+      expect((await strip(page)).wrong, at).toEqual(wrong);
+      if (width > 240) expect(wrong, at).toEqual([]);
+      const after = await allNotSaved(page);
+      expect(after.map((l) => l.words), at).toEqual(before.map((l) => l.words));
+      after.forEach((line, i) => expect(line.width, `${at}: ${line.words}`).toBeGreaterThanOrEqual(before[i].width - 0.5));
+      const short = scenario !== "clean" || width < 720;
+      await expect(toggle).toHaveAccessibleName(short ? "Search behind" : "Search is behind What to do");
+      await expect(toggle).toHaveAccessibleDescription("Search may miss some changes");
+      await expect(toggle).toHaveAttribute("title", /^Search may miss some changes/);
+      for (const part of short ? [".index-off-short"] : [".index-off-words", ".index-off-what"]) {
+        expect(await uncut(page, `.index-behind ${part}`), `${at} ${part}`).toBe(true);
+      }
+      await expect(page.locator(`.index-behind ${short ? ".index-off-short" : ".index-off-what"}`)).toHaveCSS("text-decoration-line", "underline");
+    }
+  });
+}
+
+for (const [width, height] of [[1280, 720], ...SMALL] as const) {
+  test(`search behind, ${width}x${height}: the panel is inside the window, by key, and follows a resize`, async ({ page }) => {
+    await open(page, "notsaved", width);
+    await resize(page, width, height);
+    await fallBehind(page, "read_only");
+    const toggle = page.getByTestId("behind-toggle");
+    const panel = page.getByTestId("behind-panel");
+    // TC-238: in the index state's place in the Tab order.
+    await expect(page.locator(".statusbar button").first()).toHaveAttribute("data-testid", "behind-toggle");
+    for (const key of ["Enter", "Space"]) {
+      await toggle.focus();
+      await page.keyboard.press(key);
+      await expect.poll(() => inside(page, "behind-panel", "behind-toggle"), { message: key }).toEqual([]);
+      await expect(panel).toHaveRole("dialog");
+      await expect(panel).toHaveAccessibleName("Search may miss some changes");
+      await page.keyboard.press("Escape");
+      await expect(panel).toBeHidden();
+      await expect(toggle).toBeFocused();
+    }
+    await toggle.click();
+    if (await panel.evaluate((e) => e.scrollHeight > e.clientHeight)) await scrollsTo(page, "behind-panel", "#behind-panel p:last-child");
+    for (const next of [1280, 720, 719, 400, width]) {
+      await resize(page, next, height);
+      await expect.poll(() => inside(page, "behind-panel", "behind-toggle"), { message: `at ${next}` }).toEqual([]);
+    }
+  });
+}
+
+// TC-232 at every width, not a list (index-state-copy.md, "Beside the other facts"): while a not-saved line stands,
+// the item is as wide as the index state it took the place of, so no line is narrower for it. An evaluate cannot
+// resize the window, so the strip is given each width, in a viewport on each side of the 719px media query.
+interface Misses {
+  widths: number;
+  wrong: string[];
+}
+
+const sweep = (page: Page, from: number, to: number): Promise<Misses> =>
+  page.evaluate(
+    async ([from, to]) => {
+      const w = window as any;
+      const bar = document.querySelector<HTMLElement>(".statusbar")!;
+      const vault = (document.querySelector("#app") as any).__vue_app__.config.globalProperties.$pinia._s.get("vault");
+      const tick = () => new Promise((done) => setTimeout(done, 0));
+      const put = async (notes: number, behind: string | null) => {
+        w.__emit("index://status", { ...w.__status, state: { kind: "ready", note_count: notes }, behind });
+        await tick();
+      };
+      const width = (selector: string) => bar.querySelector(selector)?.getBoundingClientRect().width ?? 0;
+      const read = () => ({
+        place: width(".index") || width(".index-behind"),
+        lines: [...bar.querySelectorAll(".save-failure, .save-blocked")].map((e) => e.getBoundingClientRect().width),
+        height: bar.getBoundingClientRect().height,
+      });
+      const wrong: string[] = [];
+      let widths = 0;
+      for (const notes of [1, 12, 20000]) {
+        for (const message of [vault.marksText as string, ""]) {
+          vault.setMark(message);
+          await put(notes, null);
+          const before = [];
+          for (let px = from; px <= to; px++) {
+            bar.style.width = `${px}px`;
+            before.push(read());
+          }
+          await put(notes, "locked");
+          const item = bar.querySelector<HTMLElement>(".index-behind")!;
+          const button = item.querySelector("button")!;
+          const words = item.querySelector<HTMLElement>(".index-off-short")!;
+          for (let px = from; px <= to; px++) {
+            bar.style.width = `${px}px`;
+            const was = before[px - from];
+            const now = read();
+            widths += 1;
+            const at = `${px}px, ${notes} notes, ${message ? "a" : "no"} message`;
+            if (was.lines.length === 0 || now.lines.length !== was.lines.length) wrong.push(`${at}: lines ${was.lines} -> ${now.lines}`);
+            if (now.lines.some((line, i) => line < was.lines[i] - 0.5)) wrong.push(`${at}: narrower ${was.lines} -> ${now.lines}`);
+            if (Math.abs(now.place - was.place) > 0.5) wrong.push(`${at}: place ${was.place} -> ${now.place}`);
+            if (now.height !== was.height) wrong.push(`${at}: height ${was.height} -> ${now.height}`);
+            const r = button.getBoundingClientRect();
+            if (words.scrollWidth > words.clientWidth || r.right > item.getBoundingClientRect().right + 0.5) wrong.push(`${at}: the item is cut`);
+            if (r.height < 23.9 || r.width < 23.9) wrong.push(`${at}: target ${r.width}x${r.height}`);
+          }
+        }
+      }
+      bar.style.width = "";
+      return { widths, wrong: [...wrong.slice(0, 8), ...(wrong.length > 8 ? [`and ${wrong.length - 8} more`] : [])] };
+    },
+    [from, to],
+  );
+
+for (const scenario of ["notsaved", "all", "unread"] as const) {
+  test(`search behind, every width: no not-saved line is narrower for it (${scenario})`, async ({ page }) => {
+    await open(page, scenario, 1500);
+    expect(await sweep(page, 720, 1500)).toEqual({ widths: 781 * 6, wrong: [] });
+    await resize(page, 719);
+    expect(await sweep(page, 230, 719)).toEqual({ widths: 490 * 6, wrong: [] });
+  });
+}

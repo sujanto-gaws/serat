@@ -46,6 +46,10 @@ const dialog = ref<HTMLElement | null>(null);
 usePanelPlacement(() => open.value, button, dialog);
 
 const text = computed(() => notLocalCountText(props.count));
+// The button that goes while it has the focus would leave it on <body>. Asked before the page is redrawn.
+watch(text, (now) => {
+  if (now === null && button.value && document.activeElement === button.value) void nextTick(() => emit("focus-fallback"));
+});
 const announced = ref<number | null>(props.count);
 let announceTimer: ReturnType<typeof setTimeout> | null = null;
 let refetchTimer: ReturnType<typeof setTimeout> | null = null;

@@ -37,7 +37,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::ipc::{
-    ExtractionStatus, IndexState, IndexStatus, OpeningReason, REFUSED_NAMES_CAP, RebuildReason,
+    BehindCause, ExtractionStatus, IndexState, IndexStatus, OpeningReason, REFUSED_NAMES_CAP,
+    RebuildReason,
 };
 use crate::startup::Startup;
 
@@ -91,6 +92,8 @@ pub struct StatusPublisher<S> {
     check_problems: std::sync::atomic::AtomicU32,
     /// The online-only count; `u64::MAX` until the index has been read.
     not_local: std::sync::atomic::AtomicU64,
+    /// 0: not behind.
+    behind: std::sync::atomic::AtomicU8,
     /// `u64::MAX`: not counted.
     unread_notes: std::sync::atomic::AtomicU64,
     /// The extraction queue's state, once it has been started (task #294).
@@ -176,6 +179,7 @@ impl<S: StatusSink> StatusPublisher<S> {
             flush_pending: std::sync::atomic::AtomicBool::new(false),
             check_problems: std::sync::atomic::AtomicU32::new(0),
             not_local: std::sync::atomic::AtomicU64::new(u64::MAX),
+            behind: std::sync::atomic::AtomicU8::new(0),
             unread_notes: std::sync::atomic::AtomicU64::new(u64::MAX),
             extraction: Mutex::new(None),
             emit_lock: Mutex::new(()),
@@ -340,9 +344,39 @@ impl<S: StatusSink> StatusPublisher<S> {
             wal_pinned_bytes: self.wal_pinned_bytes(),
             index_check_problems: self.check_problems(),
             not_local: self.not_local(),
+            behind: self.behind(&inner.state),
             unread_notes: self.unread_notes(&inner.state),
             extraction: self.extraction(),
             root: None,
+        }
+    }
+
+    /// Record why search is behind, or that it is not, and send the status when that
+    /// changes (#423).
+    pub fn set_behind(&self, cause: Option<BehindCause>) {
+        let code = match cause {
+            None => 0,
+            Some(BehindCause::Locked) => 1,
+            Some(BehindCause::DiskFull) => 2,
+            Some(BehindCause::ReadOnly) => 3,
+            Some(BehindCause::Other) => 4,
+        };
+        if self.behind.swap(code, Ordering::SeqCst) != code {
+            self.re_emit();
+        }
+    }
+
+    /// `IndexStatus::behind`: only a `Ready` index is said to be behind.
+    fn behind(&self, state: &IndexState) -> Option<BehindCause> {
+        if !matches!(state, IndexState::Ready { .. }) {
+            return None;
+        }
+        match self.behind.load(Ordering::SeqCst) {
+            1 => Some(BehindCause::Locked),
+            2 => Some(BehindCause::DiskFull),
+            3 => Some(BehindCause::ReadOnly),
+            4 => Some(BehindCause::Other),
+            _ => None,
         }
     }
 
@@ -501,6 +535,10 @@ impl<S: StatusSink> StatusPublisher<S> {
         {
             observer(&state);
         }
+        // What was behind was the index that is going; the next tick says anew.
+        if !matches!(state, IndexState::Ready { .. }) {
+            self.behind.store(0, Ordering::SeqCst);
+        }
         // After the observer, which stops any snapshot still on its way (#402).
         if !matches!(state, IndexState::Ready { .. }) {
             self.unread_notes.store(u64::MAX, Ordering::SeqCst);
@@ -536,6 +574,7 @@ impl<S: StatusSink> StatusPublisher<S> {
                 wal_pinned_bytes: self.wal_pinned_bytes(),
                 index_check_problems: self.check_problems(),
                 not_local: self.not_local(),
+                behind: self.behind(&inner.state),
                 unread_notes: self.unread_notes(&inner.state),
                 extraction: self.extraction(),
                 root: None,
@@ -747,6 +786,9 @@ pub struct SeratIndexOpen {
     after_lock: Option<Hook>,
     #[cfg(test)]
     while_waiting: Option<Hook>,
+    /// Before each file a rebuild at this opening reads.
+    #[cfg(test)]
+    loading: Option<Hook>,
 }
 
 /// The `Unavailable` text once the wait for another holder of the index writer lock is over
@@ -780,6 +822,8 @@ impl Default for SeratIndexOpen {
             after_lock: None,
             #[cfg(test)]
             while_waiting: None,
+            #[cfg(test)]
+            loading: None,
         }
     }
 }
@@ -877,10 +921,14 @@ impl IndexOpen for SeratIndexOpen {
                 publish(unavailable(message));
                 return;
             }
+            let bulk = source.bulk();
+            #[cfg(test)]
+            let bulk =
+                crate::state::Hooked(&bulk, self.loading.as_ref().map(|hook| Arc::clone(&hook.0)));
             let attempt = serat_index::open_or_rebuild_confirmed(
                 vault_root,
                 index_dir,
-                &source.bulk(),
+                &bulk,
                 &parser,
                 &|status| {
                     // `Ready` is deliberately not published from here: `open_or_rebuild`
@@ -905,7 +953,10 @@ impl IndexOpen for SeratIndexOpen {
                     }
                 },
                 self.commit_observer.clone(),
-                &confirm,
+                &serat_index::OpenAsks {
+                    confirm: &confirm,
+                    closing: cancelled,
+                },
             );
             match attempt {
                 Err(serat_core::IndexError::HeldByAnotherProcess { .. })
@@ -1408,6 +1459,34 @@ mod tests {
             throttle,
         ));
         (publisher, recorder)
+    }
+
+    /// TC-220: sent once with the cause, again when it changes, once more without it at
+    /// the end, and never for a state that is not `Ready`.
+    #[test]
+    fn behind_is_sent_when_it_changes_and_only_while_ready() {
+        use crate::ipc::BehindCause::{DiskFull, Locked};
+        // No throttle: the sends counted are the ones asked for.
+        let (publisher, recorder) = publisher(Duration::ZERO);
+        publisher.publish(IndexState::Ready { note_count: 1 });
+        let sent = || {
+            let all = recorder.0.lock().expect("not poisoned");
+            all.iter().skip(1).map(|s| s.behind).collect::<Vec<_>>()
+        };
+        for cause in [None, Some(Locked), Some(Locked), Some(DiskFull), None, None] {
+            publisher.set_behind(cause);
+        }
+        assert_eq!(sent(), [Some(Locked), Some(DiskFull), None]);
+
+        publisher.set_behind(Some(Locked));
+        publisher.publish(rebuilding(0));
+        assert_eq!(publisher.status().behind, None);
+        // What was behind went with that index: the next `Ready` does not bring it back.
+        publisher.publish(IndexState::Ready { note_count: 1 });
+        assert_eq!(publisher.status().behind, None);
+        publisher.publish(rebuilding(0));
+        publisher.set_behind(Some(Locked));
+        assert_eq!(publisher.status().behind, None);
     }
 
     fn rebuilding(done: u32) -> IndexState {
@@ -2168,5 +2247,48 @@ mod tests {
             index_dir_for(Path::new("/vault")),
             PathBuf::from("/vault").join(".serat")
         );
+    }
+
+    /// TC-228: the rebuild an opening makes is told when the vault closes, so it does not
+    /// sit out its wait for a held batch. The batch is held by a lock on the new index,
+    /// taken as the first file is read. Nothing here waits for a time to pass: the wait
+    /// either asks whether to end, or it does not.
+    #[test]
+    fn a_close_ends_the_held_wait_of_an_openings_rebuild() {
+        let dir = crate::test_temp_dir().join(format!("serat-open-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("fixture");
+        std::fs::write(dir.join("a.md"), "# a\n").expect("fixture");
+        let index_dir = dir.join(".serat");
+        let db = serat_index::index_path(&index_dir);
+        let lock: Arc<Mutex<Option<rusqlite::Connection>>> = Arc::default();
+        let locked = Arc::new(AtomicBool::new(false));
+        let (taking, taken) = (Arc::clone(&lock), Arc::clone(&locked));
+        let mut opener = SeratIndexOpen {
+            loading: Some(Hook(Arc::new(move || {
+                let mut held = taking.lock().expect("lock");
+                if held.is_none() {
+                    let conn = rusqlite::Connection::open(&db).expect("db");
+                    conn.busy_timeout(Duration::from_secs(5)).expect("timeout");
+                    conn.execute_batch("BEGIN IMMEDIATE").expect("locked");
+                    *held = Some(conn);
+                    taken.store(true, Ordering::SeqCst);
+                }
+            }))),
+            ..SeratIndexOpen::default()
+        };
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let closed = || {
+            let held = locked.load(Ordering::SeqCst);
+            if held {
+                asked.fetch_add(1, Ordering::SeqCst);
+            }
+            held
+        };
+        opener.open_cancellable(&dir, &index_dir, &|_| {}, &closed);
+        lock.lock().expect("lock").take();
+        assert!(asked.load(Ordering::SeqCst) > 0, "the wait never asked");
+        assert!(opener.into_handle().is_none(), "nothing was built");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

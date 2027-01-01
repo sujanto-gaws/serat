@@ -306,6 +306,18 @@ fn durably<T>(
     Ok(value)
 }
 
+/// Have the next open rebuild this index: it takes any state but `ready` as a reason
+/// to (architecture 3.1.2, rule 5). Durable, and `clean_close` is left at 0.
+pub(crate) fn mark_for_rebuild(conn: &Connection) -> Result<(), IndexError> {
+    durably(conn, || {
+        conn.execute(
+            "UPDATE index_meta SET state = 'building', clean_close = 0 WHERE id = 1",
+            [],
+        )
+    })?;
+    Ok(())
+}
+
 /// A session opens the index (task #14, architecture §3.1.1 item 6). Returns whether
 /// the previous session closed cleanly, and clears `index_meta.clean_close`.
 ///
@@ -385,14 +397,93 @@ pub(crate) fn end_session(conn: &Connection) -> Result<bool, IndexError> {
 }
 
 pub(crate) fn sqlite(error: rusqlite::Error) -> IndexError {
+    use rusqlite::Error::{FromSqlConversionFailure, InvalidColumnType, Utf8Error};
+    // A stored value that is not what it has to be does not mend by waiting.
+    if matches!(
+        error,
+        InvalidColumnType(..) | FromSqlConversionFailure(..) | Utf8Error(..)
+    ) {
+        return IndexError::Corrupt {
+            message: error.to_string(),
+        };
+    }
     IndexError::Sqlite {
         message: error.to_string(),
+        code: error.sqlite_error().map(|found| found.extended_code),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serat_core::{IndexCause, IndexErrorKind};
+
+    /// TC-226: each result code to its kind and its cause (architecture 3.1.2, rule 1).
+    #[test]
+    fn every_result_code_has_the_kind_and_cause_the_tables_give_it() {
+        use IndexCause::{DiskFull, Other, ReadOnly};
+        use IndexErrorKind::{Damaged, Row, Store};
+        use rusqlite::ffi;
+        let of = |error: rusqlite::Error| {
+            let error = sqlite(error);
+            (error.kind(), error.cause())
+        };
+        let locked = (IndexErrorKind::Locked, IndexCause::Locked);
+        for (code, expected) in [
+            (ffi::SQLITE_BUSY, locked),
+            (ffi::SQLITE_BUSY_SNAPSHOT, locked),
+            (ffi::SQLITE_LOCKED, locked),
+            (ffi::SQLITE_LOCKED_SHAREDCACHE, locked),
+            (ffi::SQLITE_FULL, (Store, DiskFull)),
+            (ffi::SQLITE_READONLY, (Store, ReadOnly)),
+            (ffi::SQLITE_READONLY_DIRECTORY, (Store, ReadOnly)),
+            (ffi::SQLITE_PERM, (Store, ReadOnly)),
+            (ffi::SQLITE_READONLY_DBMOVED, (Store, Other)),
+            (ffi::SQLITE_IOERR, (Store, Other)),
+            (ffi::SQLITE_IOERR_WRITE, (Store, Other)),
+            (ffi::SQLITE_CANTOPEN, (Store, Other)),
+            (ffi::SQLITE_NOMEM, (Store, Other)),
+            // Not named in the table.
+            (ffi::SQLITE_ERROR, (Store, Other)),
+            (ffi::SQLITE_PROTOCOL, (Store, Other)),
+            // No result code of SQLite's.
+            (250, (Store, Other)),
+            (ffi::SQLITE_CONSTRAINT, (Row, Other)),
+            (ffi::SQLITE_CONSTRAINT_TRIGGER, (Row, Other)),
+            (ffi::SQLITE_TOOBIG, (Row, Other)),
+            (ffi::SQLITE_MISMATCH, (Row, Other)),
+            (ffi::SQLITE_CORRUPT, (Damaged, Other)),
+            (ffi::SQLITE_CORRUPT_VTAB, (Damaged, Other)),
+            (ffi::SQLITE_NOTADB, (Damaged, Other)),
+        ] {
+            let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            assert_eq!(of(error), expected, "result code {code}");
+        }
+        // An error with no code.
+        assert_eq!(of(rusqlite::Error::InvalidQuery), (Store, Other));
+        // A stored value of the wrong type, one that does not convert, and text that
+        // is not UTF-8.
+        let conn = Connection::open_in_memory().expect("open");
+        let read = |sql: &str| {
+            let error = conn.query_row(sql, [], |row| row.get::<_, String>(0));
+            of(error.expect_err("unreadable"))
+        };
+        assert_eq!(read("SELECT x'00'"), (Damaged, Other));
+        assert_eq!(read("SELECT CAST(x'ff' AS TEXT)"), (Damaged, Other));
+        let bytes = vec![0xff_u8];
+        let utf8 = std::str::from_utf8(&bytes).expect_err("not UTF-8");
+        for error in [
+            rusqlite::Error::InvalidColumnType(0, "a".into(), rusqlite::types::Type::Blob),
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(utf8),
+            ),
+            rusqlite::Error::Utf8Error(0, utf8),
+        ] {
+            assert_eq!(of(error), (Damaged, Other));
+        }
+    }
 
     #[test]
     fn durably_forces_full_inside_the_write_and_restores_normal_after() {

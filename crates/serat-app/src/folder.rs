@@ -60,6 +60,10 @@ pub fn create_folder_with(
         });
     }
 
+    // Task #399: nothing is said or made in a folder that is not the vault's.
+    let check = || vault.check_folder(path.as_str()).map_err(from_vault_error);
+    check()?;
+
     let target = vault.resolve(&path).map_err(from_vault_error)?;
 
     // The parent must exist: a typo must not create a chain of folders.
@@ -81,7 +85,13 @@ pub fn create_folder_with(
         Ok(()) => {
             // We made this directory, so we may unmake it.
             match std::fs::canonicalize(&target) {
-                Ok(real) if real.starts_with(&root) => Ok(FolderCreated { created: true }),
+                Ok(real) if real.starts_with(&root) => match check() {
+                    Ok(()) => Ok(FolderCreated { created: true }),
+                    Err(err) => {
+                        let _ = std::fs::remove_dir(&target);
+                        Err(err)
+                    }
+                },
                 Ok(_) => {
                     let _ = std::fs::remove_dir(&target);
                     Err(escaped())
@@ -156,6 +166,21 @@ mod tests {
             create_folder(&vault, "parent/new").unwrap(),
             FolderCreated { created: false }
         );
+    }
+
+    /// Task #399: the vault's folder is swapped for another one before `create_dir`.
+    /// The second check says no, and the folder just made there goes again.
+    #[test]
+    fn a_folder_made_after_the_vaults_folder_went_is_removed_again() {
+        let (_guard, root, outside, vault) = dirs("swap");
+        std::fs::create_dir(outside.join("parent")).expect("fixture");
+        let err = create_folder_with(&vault, "parent/new", || {
+            std::fs::rename(&root, root.with_extension("away")).expect("move");
+            std::fs::rename(&outside, &root).expect("other");
+        })
+        .unwrap_err();
+        assert!(matches!(err, IpcError::Io { .. }), "{err:?}");
+        assert!(!root.join("parent/new").exists());
     }
 
     #[test]
