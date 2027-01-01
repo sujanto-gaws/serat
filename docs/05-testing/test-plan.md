@@ -263,7 +263,7 @@ A vitest title in quotes is a prefix of the full title. Where a requirement's cr
 | FR-VLT-08 | COVERED | `serat-index/tests/assets_sidecars.rs::attachments_list_every_asset_with_the_shortest_resolving_link`, `::a_tiff_is_linked_not_embedded`; `serat-core/src/mime.rs::known_extensions_map_case_insensitively_by_the_last_extension` |
 | FR-VLT-11 | COVERED | `app/src/AppTreeOps.test.ts` ("a note is write_file with base_hash null and empty text..."); `app/src/tree/treeOps.test.ts`; `serat-app/src/folder.rs::creates_one_directory_and_is_idempotent`, `::ignored_directories_are_refused_case_insensitively` |
 | FR-EDT-01 | COVERED | `app/src/editor/preview.test.ts` ("renders a GFM table", "renders a task list...", "renders a footnote reference..."); `mdExtensions.test.ts`; `patches.test.ts` |
-| FR-EDT-02 | COVERED | `app/src/editor/reveal.test.ts`; `typography.test.ts` (revealed lines take `mono-source`, TC-144); `blockWidgets.test.ts` ("property: from every cursor position..."); `styles/fonts.test.ts` (bundled faces, TC-147) |
+| FR-EDT-02 | COVERED | `app/src/editor/reveal.test.ts`; `typography.test.ts` (revealed lines take `mono-source`, TC-144); `blockWidgets.test.ts` ("property: from every cursor position..."); `styles/fonts.test.ts` (bundled faces, TC-147). **Not met on 2582fdd:** `![alt](picture.png)` draws no picture (#459 is not merged); in tables and callouts images and `[^1]` stay as written, and in a paragraph `\*` keeps its backslash (PRD v1.35) |
 | FR-EDT-03 | COVERED | `app/src/editor/links.test.ts` ("every inserted link re-resolves to the note it was chosen for"); `previewLinks.test.ts` |
 | FR-EDT-10 | COVERED | `app/src/editor/CodeMirrorEditor.test.ts` ("split preview fallback (FR-EDT-10, US-08)": with `livePreview: false` the source editor and the `.serat-editor-split-preview` pane are both present and the source is editable; with it true there is no split pane; added in task #27); `app/src/editor/preview.test.ts` and `sanitize.test.ts` (what the pane renders); `serat-app/src/state.rs::ui_settings_default_to_live_preview_and_no_overrides` |
 | FR-NAV-01 | COVERED | `serat-index/tests/switcher_corpus.rs`; `app/src/overlays/overlays.test.ts`; `app/src/App.test.ts` ("Mod-O opens the switcher..."); budget `p1-switcher` |
@@ -280,7 +280,7 @@ A vitest title in quotes is a prefix of the full title. Where a requirement's cr
 | NFR-PRF-06 | COVERED | budget `p1-switcher` (50 ms per mode, asserted at 20k); `overlays.test.ts` ("500 keystrokes: result arrival to DOM update") |
 | NFR-SEC-01 | COVERED | `serat-app/tests/no_network.rs`; `app/src/security/noNetwork.test.ts`; `serat-app/src/security_config.rs`; `docs/05-testing/no-network-evidence.md`. Not covered: a runtime network capture (the evidence file says so) |
 | NFR-SEC-06 | COVERED | `serat-core/src/path.rs` (all `new_for_platform` cases); `serat-app/src/asset/tests.rs` (symlink, swap, FIFO, encoded traversal, Windows name rules by platform); `serat-vault/src/write_race_tests.rs`; `serat-vault/src/gitignore.rs`; `app/src/viewers/viewers.test.ts`. UNC and drive-relative roots: see the hostile section |
-| NFR-REL-01 | PARTIAL: saved files. Unsaved typing (2 s, owner, PRD v1.27): TC-198 **fails on `main`** and passed all nine trials on Linux on aa6f5c9 (the deciding run), merged since a86bbfc and not run again there; Windows not run. TC-208 on the same head: the query-block arm failed because the test let the typing push the table off screen; the test was changed (3710651) and TC-208 passed on a second deciding run there, 69 of 69; Windows not run. A held cell edit and refused or conflicting text are not covered, and the check-to-rename window is open | `bench/save-loss/tc198.mjs` (TC-198); `serat-vault/src/patch_props.rs` (stale base, external write before rename, crash after temp); `write_race_tests.rs`; `reconcile.test.ts`; `closing.test.ts`; `serat-app/src/state.rs::a_save_after_the_closing_event_and_before_the_ack_lands_on_disk` |
+| NFR-REL-01 | PARTIAL: saved files. Unsaved typing (2 s, owner, PRD v1.27): TC-198 failed on `main` before a86bbfc; it passed all nine trials on Linux on aa6f5c9 (the deciding run), merged since a86bbfc and not run on `main` since; Windows not run. TC-208 on the same head: the query-block arm failed because the test let the typing push the table off screen; the test was changed (3710651) and TC-208 passed on a second deciding run there, 69 of 69; Windows not run. A held cell edit and refused or conflicting text are not covered, and the check-to-rename window is open | `bench/save-loss/tc198.mjs` (TC-198); `serat-vault/src/patch_props.rs` (stale base, external write before rename, crash after temp); `write_race_tests.rs`; `reconcile.test.ts`; `closing.test.ts`; `serat-app/src/state.rs::a_save_after_the_closing_event_and_before_the_ack_lands_on_disk`. On `main` 2582fdd the real-IPC job, TC-208's three arms among it, passed 71 of 71 (2027-01-01, hosted Linux, report only); TC-198 has not been run again |
 | NFR-CMP-01 | PARTIAL | `serat-vault/tests/obsidian_untouched.rs::a_session_leaves_obsidian_config_and_untouched_files_byte_identical_and_writes_plain_text` (added in task #27; a vault with `.obsidian/` config, plugins and theme is opened, walked, read, written, patched, gitignore-appended; every `.obsidian/` byte and mtime and every untouched file is unchanged and the only new paths are the note, `.gitignore` and `.serat/`); `serat-parse/tests/compat_frontmatter.rs`; `serat-index/tests/compat_fold.rs`; `serat-core/src/fold.rs`. Gap: the criterion is a Demo on a real Obsidian vault used for a session; `obsidian_untouched.rs` is a proxy on a synthetic one. Closed by the P1 gate protocol's manual week (`p1-gate-protocol.md`), not by a unit test |
 | NFR-CMP-02 | COVERED | `serat-app/tests/app_writes_plain.rs::what_serat_app_writes_is_plain_utf8_in_the_vaults_own_line_endings_and_nothing_obsidian_would_refuse` (task #121: on a vault with `.obsidian/`, `.git/`, a CRLF `.gitignore` and a CRLF note it drives `create_folder`, `write_file` create (empty and non-empty), `save_patch`, the `.gitignore` offer (decline, then append), the index build and a clean close, and `Settings::save_to`; every path outside `.serat/` other than the asked-for ones is byte-identical, every written file is UTF-8 with no added BOM and no bare LF in a CRLF file, a created note is exactly the caller's bytes with no Serat-only key or marker, what is new outside `.serat/` is a note, a folder or the `.gitignore` entry, `.serat/` holds only `index.db*` and JSON that parses, the vault reopens and re-indexes with `.serat/` deleted and every note unchanged, the settings file is UTF-8 TOML); `serat-vault/tests/obsidian_untouched.rs`; `serat-vault/src/patch_props.rs`; `serat-vault/tests/patch_corpus.rs`. Out of scope for P1: rename and move (P3, FR-VLT-09), delete, and the AI review-queue apply (P2): none of those writers exist yet. Not covered: the webview's own writes (none exist: the front end writes only through these commands) |
 | NFR-CMP-03 | COVERED | `serat-index/tests/open_or_rebuild.rs::an_absent_index_is_built_and_the_reason_says_so`, `::an_index_describing_a_tree_that_is_not_there_is_rebuilt`; `rebuild_equivalence.rs` |
@@ -571,6 +571,92 @@ In f162db2's job the longest checkpoint was 21,207.0 ms (mean 3,972.8 ms, 48 run
 - **Without the second starts** (after review): primary +0.11 per 100, sign test p 0.49; `tags-200.md` +0.21, p 0.27.
 - **Described after the result, not tested:** the p95 with the index is above the p95 without it in 93 of the 170 sittings and below in 77, so not in nearly every one (median difference +0.29 ms). The median save is higher with the index in 124, lower in 37 and equal in 9, by 0.14 ms at the middle sitting: a small steady cost, as the added WAL frames predict.
 - This does not explain the third sitting of 52941098679, one of 170, which stays open. Nor does it make a missed sitting a pass.
+
+### Speed runs on `main` from 519c931 to 2582fdd, 2026-12-31 and 2027-01-01 (TC-159, TC-208, RISK-017, NFR-PRF-01, NFR-PRF-03, NFR-PRF-05, FR-VLT-04)
+
+Continues the section above. All are hosted runners, none gate-eligible. Figures are read from the named job's own log unless a line says **from the lead's notes**. A rerun stands beside the first result and does not replace it.
+
+**FR-VLT-04 on windows-latest, report only** (100 single-note changes, limit 500 ms), and its asserting Linux twin.
+
+| Run | Commit | Job | p95 / max, ms | Processing median, ms | Overlap: with (n) / without, ms | Batch p95, ms | Linux p95 / max, ms |
+|---|---|---|---|---|---|---|---|
+| 52952931502 | 519c931 | 163949330631 | 993.5 / 1,345.9 | 6.8 | 1,172.0 (14) / 25.0 | 6,805.9 | 185.6 / not printed; **job failed** |
+| 52955093383 | 8e6e624 | 163956529856 | 610.9 / 1,008.8 | 5.5 | 850.9 (13) / 19.6 | 763.9 | 164.6 / 272.0 |
+| 52956706501 | e65ab2a | 163965061996 | 1,009.6 / 2,429.0 | 5.3 | 2,266.4 (12) / 22.3 | 6,584.6 | 163.0 / 261.2 |
+| 52963430369 | 8143749 | 163987518798 | 417.3 / 582.7 | 6.8 | 419.7 (6) / 27.1 | 3,373.8 | 172.1 / 350.3 |
+| 52965851718 | bf4a20e | 163993264237 | 574.8 / 785.8 | 4.8 | 614.4 (13) / 16.0 | 3,813.7 | 168.4 / 313.5 |
+| 52970887546 | 5121d18 | 164008193601 | 896.8 / 3,334.8 | 5.4 | 3,173.0 (14) / 20.3 | 1,584.9 | 183.2 / 280.8 |
+| 52976094777 | 6aa730e | 164024447624 | 824.8 / 3,800.2 | 5.6 | 3,641.0 (14) / 20.7 | 6,549.2 | 164.6 / 271.3 |
+| 52982364477 | 046cbf2 | 164045290378 | 490.2 / 725.5 | 4.2 | 562.4 (13) / 14.7 | 3,139.6 | 172.9 / 354.2 |
+| 52986102921 | a085dbb | 164057530919 | 825.0 / 989.9 | 6.5 | 831.6 (13) / 21.5 | 4,628.9 | 164.8 / 273.2 |
+| 52990012613 | 06909f3 | 164071291398 | 496.0 / 869.9 | 6.7 | 699.4 (10) / 26.2 | 4,006.5 | 174.6 / 317.7 |
+| 52993150733 | f2b0bb9 | 164081306349 | 730.3 / 1,776.3 | 5.3 | 1,607.3 (13) / 21.2 | 5,178.2 | 172.5 / 351.1 |
+| 52998649834 | f229a38 | 164100078864 | 797.9 / 1,371.5 | 5.2 | 1,198.3 (14) / 19.7 | 5,117.2 | 170.3 / 319.3 |
+| 53000730495 | ab8841f | 164107667500 | 954.4 / 1,298.1 | 6.6 | 1,137.2 (13) / 25.8 | 6,595.4 | 181.7 / 312.8 |
+| 53003615501 | ce1e352 | 164117949319 | 964.0 / 2,103.4 | 5.3 | 1,940.9 (13) / 20.5 | 6,013.0 | 172.9 / 316.9 |
+| 53010918498 | 9d85ce4 | 164141708294 | 1,144.0 / 1,390.2 | 5.4 | 1,228.9 (13) / 19.8 | 2,028.5 | 187.7 / 262.8 |
+| 53019526302 | 7deb63f | 164172818146 | 572.5 / 875.2 | 5.7 | 718.6 (13) / 20.0 | 3,946.5 | 164.5 / 265.3 |
+| 53033707674 | ac100a0 | 164217675580 | 595.2 / 800.9 | 5.4 | 631.0 (13) / 21.8 | 3,753.6 | 164.5 / 271.9 |
+| 53045211561 | 874a1ca | - | cancelled, not measured | - | - | - | 166.3 / 258.4 |
+| 53047615900 | 814526a | 164264144597 | 583.4 / 942.0 | 6.6 | 768.6 (12) / 27.0 | 4,065.5 | 217.6 / 354.5 |
+| 53053359041 | 8b63216 | 164281569560 | 615.8 / 850.6 | 6.9 | 677.0 (11) / 27.3 | 5,738.6 | 164.6 / 260.1 |
+| 53059985789 | 85a85b4 | 164303256575 | 584.7 / 734.0 | 5.1 | 569.4 (14) / 16.6 | 3,709.4 | 173.2 / 330.5 |
+| 53172359910 | 6591b3b | 164658303948 | 540.9 / 650.5 | 6.8 | 486.4 (10) / 30.4 | 4,470.8 | 173.1 / 330.8 |
+| 53180032215 | 1394faf | 164683690926 | 768.6 / 943.2 | 5.3 | 777.8 (14) / 21.0 | 4,585.0 | 165.1 / 257.2 |
+| 53187457113 | 2582fdd | 164705619612 | 1,205.2 / 2,334.8 | 5.5 | 2,162.5 (15) / 24.6 | 4,734.2 | 173.7 / 335.0 |
+
+- **Over the two sections, on `main`: 40 runs read on windows-latest; 35 over 500 ms, 4 within (a86bbfc, 8143749, 046cbf2, 06909f3) and 1 not measured (c5a74f7).** 874a1ca's run was cancelled when 814526a, which holds the same code, was pushed (that reason from the lead's notes), and it is not counted on Windows. It was not wholly cancelled: its Linux FR-VLT-04 job (164256895764) had finished, p95 166.3 ms, max 258.4, within, and its gate job (164262687851) ended as **failed**, not cancelled, because jobs it requires were cancelled.
+- **Worst p95: 1,205.2 ms, on 2582fdd** (max 2,334.8). **Worst single value: 5,795.2 ms, on 8eb4e3b**, a branch run (`task/p2-219-440-joined`, run 53165438558, job 164636841332; p95 790.0); the worst on `main` is 5,096.1 ms (fc5b8a2, above).
+- **519c931: the asserted Linux job failed** (run 52952931502, job 163949330619). The 100 single changes were measured (p95 185.6 ms). The job then failed in the delete series: `0 of 1000 deletions indexed in time`, `the consumer failed: sqlite: database is locked`, exit code 2. The full report, with the maximum, was never printed. The job counts as failed and was not rerun. Task #420; the writer now waits for a locked database (merged as 06909f3).
+
+**The other speed figures of the same runs.** Limits: save p95 50 ms; tag save p95 50 ms in each of three sittings (ADR-0022 Amendment 5, condition 4); query p95 100 ms; rebuild 30 s (asserted on Linux); Serat start term 350 ms p95 (report only on Windows). "Worst gated shape" leaves out what the job reports and does not assert: `range-sum-rollup-*`, the tagged variant and the shapes it marks exempt. At 2582fdd the exempt ones read `folder-sort-by-sum-rollup` 758.6, `folder-sort-by-task-sum-rollup` 622.0, `folder-sort-by-filtered-count` 253.9 and `all-notes-sort-by-rollup` 137.6 ms at p95. "Typing test" is the real-IPC job, report only.
+
+| Run | Commit | Save (PRF-03): p95 ms, over 50 | Tag save, `tags-200.md` with the index, ms | Query (PRF-05), worst gated shape, ms | Rebuild (PRF-04) Linux / Windows, s | Serat start term p95, ms | Typing test |
+|---|---|---|---|---|---|---|---|
+| 52952931502 | 519c931 | 1.3, 0 | 19.35, 14.41, 14.89 | 88.7 | 8.1 / 26.1 | 359.7 | passed |
+| 52955093383 | 8e6e624 | 16.0, 1 | 41.99, 30.11, 32.48 | 88.7 | 8.4 / 12.9 | 366.9 | passed |
+| 52956706501 | e65ab2a | 14.1, 1 | 30.56, 21.09, 21.29 | 80.3 | 8.0 / 26.7 | 475.2 | passed |
+| 52963430369 | 8143749 | 15.3, 0 | **MISS** 56.65, 22.24, 21.51 | 82.7 | 7.3 / 16.1 | 538.9 | passed |
+| 52965851718 | bf4a20e | 16.1, 0 | 47.08, 30.82, 27.38 | 87.4 | 8.6 / 17.2 | 363.1 | passed |
+| 52970887546 | 5121d18 | 16.0, 0 | 37.15, 24.50, 23.55 | 86.1 | 9.1 / 17.4 | 172.0 | passed |
+| 52976094777 | 6aa730e | 13.2, 1 | 22.56, 19.14, 17.35 | 46.5 | 6.0 / 18.5 | 491.3 | passed |
+| 52982364477 | 046cbf2 | 14.5, 1 | 20.51, 18.06, 17.76 | 79.0 | 8.0 / 17.1 | 570.6 | passed |
+| 52986102921 | a085dbb | 16.0, 0 | 34.11, 26.61, 25.48 | 82.3 | 8.8 / 15.5 | 516.3 | passed |
+| 52990012613 | 06909f3 | 16.0, 0 | 38.78, 22.80, 23.77 | 95.5 | 7.5 / 19.5 | 408.7 | passed |
+| 52993150733 | f2b0bb9 | 14.3, 0 | 40.98, 19.70, 19.60 | 55.6 | 6.0 / 20.9 | 641.5 | passed |
+| 52998649834 | f229a38 | 1.6, 0 | 29.83, 17.17, 17.09 | 51.0 | 6.1 / 16.2 | 237.9 | passed |
+| 53000730495 | ab8841f | 15.3, 0 | 19.12, 18.34, 18.84 | 88.8 | 5.9 / 17.8 | 241.7 | passed |
+| 53003615501 | ce1e352 | 15.4, 0 | 21.32, 19.58, 21.12 | 63.5 | 8.9 / 21.6 | 448.6 | passed |
+| 53010918498 | 9d85ce4 | 12.5, 0 | 42.40, 21.67, 20.73 | 63.1 | 8.9 / 16.2 | 376.4 | passed |
+| 53019526302 | 7deb63f | 11.9, 0 | 36.80, 21.75, 19.16 | 66.7 | 6.7 / 18.0 | 537.0 | passed |
+| 53033707674 | ac100a0 | 1.5, 1 | 20.79, 15.53, 15.06 | **MISS** 153.6, then 87.7 | 7.7 / 14.7 | 563.0 | passed |
+| 53045211561 | 874a1ca | cancelled | cancelled | cancelled | cancelled | cancelled | cancelled |
+| 53047615900 | 814526a | 1.8, 1 | **MISS** 63.80, 50.59, 30.70 | 64.0 | 6.0 / 16.1 | 315.3 | passed |
+| 53053359041 | 8b63216 | **INDETERMINATE** 2.8, 2, then 1.4, 1 | **MISS** 33.39, 64.70, 26.67, then 30.51, 18.05, 18.49 | 49.5 | 5.6 / 17.4 | 227.3 | passed |
+| 53059985789 | 85a85b4 | 2.6, 1 | 46.66, 19.13, 20.52 | 61.5 | 7.6 / 20.0 | 433.1 | **failed**, pane open |
+| 53172359910 | 6591b3b | 2.9, 1 | 37.01, 33.79, 35.65 | 55.2 | 8.1 / 16.8 | 547.2 | **failed**, pane open |
+| 53180032215 | 1394faf | 1.4, 1 | 34.95, 17.09, 18.62 | 69.5 | 5.7 / 18.4 | 515.3 | **failed**, pane open |
+| 53187457113 | 2582fdd | 2.7, 0 | 35.06, 23.29, 24.14 | 72.8 | 8.8 / 15.4 | 486.3 | passed |
+
+**Each failed or undecided run, with its cause.**
+
+- **NFR-PRF-03, 8b63216, run 53053359041.** Attempt 1 (job 164283498097): INDETERMINATE, 2 of 1,000 over 50 ms (54.7 and 54.8), most of each in the file sync (49.8 and 43.4 ms); two is more than the one outlier ADR-0019 excuses. Attempt 2 (job 164294227776): PASS, one 86.4 ms save excused as vault file I/O. The same job's tag step missed in attempt 1 (64.70 ms) and held in attempt 2.
+- **NFR-PRF-03, 3b3a310, run 53181596178** (branch `task/p1-452-with-tests`, not run as `main`). **INDETERMINATE twice.** Attempt 1 (job 164689681040): p95 2.4 ms, sample 484 took 118.7 ms (`hash` 93.8, `sync` 23.3). Attempt 2 (job 164703706988): p95 1.5 ms, sample 633 took 137.4 ms (`hash` 80.1, `sync` 56.1). `hash` is not counted as vault I/O. It covers more than hashing (folder check, open and read among it), and which of those took the time is not known (task #473, whose split is not on `main`). 2582fdd, which differs from 3b3a310 in no file under `crates/`, then passed: p95 2.7 ms, none over.
+- **NFR-PRF-05, ac100a0, run 53033707674.** Attempt 1 (job 164217675611): FAILED, `open-tasks` 153.6, `group-by-two-keys` 106.2, `open-tasks-sort-by-note-field` 128.0 ms, each marked not determinate. Attempt 2: 22 gated shapes within (worst 87.7). No `.rs` file differs between 7deb63f and ac100a0. Over the 22 gated shapes, the median ratio of the failed attempt's medians to the passing attempt's is 1.02: they were almost the same. Both attempts were slower than 7deb63f's run, about 1.35 times at the middle shape (failed 1.21 to 1.67 by shape, passing 1.23 to 1.44). So the second attempt was not on a faster machine; only the slowest samples differed. A slow runner may explain both attempts against 7deb63f, but it does not explain why one failed and one passed.
+- **NFR-PRF-05, c5ddf88, run 53172404942** (branch `task/p1-398-with-links`). Attempt 1 (job 164658624760): FAILED, `open-tasks` 169.2, `folder-sort-by-rollup` 107.8, `open-tasks-sort-by-note-field` 106.1 ms, each not determinate. Attempt 2 (job 164676248006): PASS (70.3, 73.6, 71.0). No `.rs` file differs between 8eb4e3b and c5ddf88.
+- **Search in extracted text, worst case (report only; FR-NAV-08, FR-NAV-02).** `p1-read-paths` searches `zzrisingword` with extracted text (1,000 blocks match) against the job's own expectation of 100 ms. It was **over in all 23 runs read** on `main` in the table above, p95 207.6 to 481.2 ms; 481.2 on 2582fdd (job 164705619702). Task #483 and its follow-up #484.
+- **Save of the most linked-to note (report only; NFR-PRF-03).** The same job times 50 saves of `areas/Retention 2.md` (679 inbound links), a stand-in and not the PRD's hub-note scenario as written (1,000 saves, each after the save debounce). p95 read above the 50 ms target in 4 of the 23 runs: 73.7 (046cbf2), 324.0 (ce1e352), 221.3 (85a85b4) and 68.1 ms (2582fdd, job 164705619702). **No verdict is recorded here:** how this scenario is judged waits for the owner. Tasks #483 and #485.
+- **Two single readings over the job's expectation (report only).** The save of the root `index.md`, 52.3 ms of 50 on bf4a20e (job 163993264230), and the search for `due` without extracted text, 107.0 ms of 100 on 5121d18 (job 164008193528).
+- **Serat start term (report only on Windows; NFR-PRF-01).** Over 350 ms at p95 in **18 of the 23** runs of the table above that read it.
+- **Tag save (report only; the step never turns the job red).** On `main` the line "p95 with the index, by sitting, at most 50 ms" was missed by 73d7366, 0e70732 (attempt 2) and f162db2 (above), and by 8143749 (56.65), 814526a (63.80, 50.59) and 8b63216 attempt 1 (64.70). Every other sitting read held. The owner's waiver covered one earlier merge and none of these.
+- **Typing test, 85a85b4, 6591b3b and 1394faf** (jobs 164302376084, 164657177714, 164681418903): 70 passed, 1 failed (TC-208, backlinks pane open). The cause was the test's: it gave the page a vault id other than the open vault's, and since #391 the page drops the note on that difference (TC-208 above). **On 2582fdd, with the test corrected, all 71 passed, all three arms** (job 164704873579).
+- **CI, not speed.** 85a85b4, ci run 53059985772: the strip layout job was killed by its 5-minute limit after its 108 cases had passed (job 164302376179); the run counts as failed and was not run again. cbb40cf (branch `task/p2-399-vault-folder-app`), ci run 53196048999: the Windows test job and the Windows compile check failed (jobs 164732170880, 164732170972), one cause: `index_checks_run` is never used in the Windows build (`dead_code`).
+
+**Newer than the tables and counts above: fa87766, budgets run 53205695538** (`main`, hosted runners, none gate-eligible, 2027-01-01).
+
+- **NFR-PRF-03, Windows, asserted.** Attempt 1 (job 164766892691): **INDETERMINATE**, p95 2.7 ms, 2 of 1,000 over 50 ms (97.1 and 80.3), most of each in the file sync (91.1 and 78.8 ms). Attempt 2 (job 164778641201): PASS, p95 2.2 ms, none over. Only the failed jobs were run again.
+- **FR-VLT-04.** Windows, report only (job 164764035526): p95 951.4 ms, max 1,137.4, **over**. Linux, asserted (job 164764035548): p95 172.3 ms, max 312.7, within. With this run, 36 of 41 runs read on windows-latest on `main` were over.
+- **Others.** Tag save with the index, by sitting: 33.63, 22.71, 22.27 ms (attempt 1) and 30.68, 20.99, 21.13 (attempt 2). Worst gated query shape 80.3 ms. Rebuild 9.0 s on Linux, 15.9 s on Windows. Serat start term p95 557.3 ms of 350, over (report only); scale independence passed (449.8 ms at 20k, 438.9 at 50k). Typing test 71 of 71. Report only in `p1-read-paths` (job 164764035485): the extracted-text search 329.3 ms of 100; the most linked-to note's save p95 31.1 ms.
 
 ## P2 coverage
 
