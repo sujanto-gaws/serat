@@ -252,7 +252,7 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
               const generations: number[] = await (await fetch(`${url}/events`, { headers: { "x-serat-bridge-token": token } })).json();
               for (const generation of generations) {
                 w.__events++;
-                w.__SERAT_STUB_EMIT__("index://changed", { vault_id: "bench-vault-id", generation });
+                w.__SERAT_STUB_EMIT__("index://changed", { vault_id: w.__SERAT_BOOT__.vault_id, generation });
               }
             }
           })().catch((error) => (w.__eventsError = String(error)));
