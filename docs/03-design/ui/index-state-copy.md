@@ -412,6 +412,16 @@ The control shows the mode the page paints. Forced Light or Dark comes from `dat
 - One user change makes one announcement; hydration and OS changes make none.
 - Below 720px the visible text has no parenthesis and the accessible name still has it.
 
+## The strip with no vault open (#479)
+
+Serves NFR-USE-02, FR-VLT-01, US-01. **Not built.** With no vault there is no index, so the index state's place holds nothing: no `Opening index…`, no other words, no `title` and no hidden description, and nothing of it is announced. This covers every screen of `screens/start-screen.md`, the moment before `index_status` has answered included, and a failed open. The words come back as soon as there is a vault to open.
+
+| Stays, when it has something to say | Goes with the vault |
+|---|---|
+| The theme control, always. Settings problems. The not-saved item, since `Changes lost` can be about the vault just closed. The messages, among them why a vault could not be opened | The index state in all its forms (`Search is behind` and `Search is off` too), the index check, the extraction line, names not shown or left out, online only, `Updated externally`, the save-blocked line, the plain-text line |
+
+The strip keeps its height. The developer timings have no `title` to sit in until a vault is open; they stay in the store.
+
 ## The strip when crowded (#306, amended by #407)
 
 Serves NFR-USE-01, FR-BIN-05, FR-VLT-12. It holds for every width and every set of facts, and it replaces the earlier rule that the strip stays one line. Where another section says how a fact gives way (the not-saved line of #374, for one), this section wins.
