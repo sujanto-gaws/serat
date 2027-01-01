@@ -169,6 +169,8 @@ for (const arm of ["stub", "real"] as const) {
 // inside the measured keys only if the editor saves while typing, each commit's `index://changed` handed to
 // the page, and the backlinks pane reading a note with 679 inbound links ("open") or no note ("closed": the
 // shell restores nothing, so the pane stays idle; P1 has no command that hides it).
+// The restored note is also the one the type warning bar asks about (#370), and the other arms restore none, so
+// "open" minus "closed" is the cost of the pane and of the warnings read together, not of the pane alone.
 const INBOUND = 679;
 /** A cadence types 500 keys for 50 s or more: about 25 saves at one every 2 s. Fewer than this and the
  * arm did not measure typing with saves. */
@@ -227,7 +229,7 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
       const rows: string[] = [];
       const verdicts: string[] = [];
       const saved: number[] = [];
-      const reruns: { events: number; answered: number }[] = [];
+      const reruns: { events: number; answered: number; warnings: number }[] = [];
       const readsSeen: number[] = [];
       let tableNote = "";
       let worst = 1;
@@ -314,7 +316,9 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         const refusedReads = count("backlinks.refused");
         const reads = count("backlinks") - refusedReads;
         readsSeen.push(count("backlinks"));
-        reruns.push({ events, answered: arm === "open" ? reads : count("query") - refusedQueries });
+        const refusedWarnings = count("note_warnings.refused");
+        const warnings = count("note_warnings") - refusedWarnings;
+        reruns.push({ events, answered: arm === "open" ? reads : count("query") - refusedQueries, warnings });
         if (pane === "open") await expect.soft(page.locator(".pane-context"), "the pane still shows the whole list").toContainText(String(INBOUND));
         // Soft, as every check here: a failure still fails the test, after the figures line is printed.
         if (arm === "query") {
@@ -330,7 +334,7 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
         verdicts.push(summary.verdict);
         const on = percentOnTime(scores);
         worst = Math.min(worst, on);
-        rows.push(`${label}: saves=${saves}, refused=${refused}, events=${events}, backlinks reads=${reads}, refused reads=${refusedReads}, query runs=${count("query") - refusedQueries}, refused queries=${refusedQueries}${tableNote}, load ${loadBefore.toFixed(1)} to ${os.loadavg()[0].toFixed(1)}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); frame verdict ${summary.verdict}`);
+        rows.push(`${label}: saves=${saves}, refused=${refused}, events=${events}, backlinks reads=${reads}, refused reads=${refusedReads}, warnings reads=${warnings}, refused warnings reads=${refusedWarnings}, query runs=${count("query") - refusedQueries}, refused queries=${refusedQueries}${tableNote}, load ${loadBefore.toFixed(1)} to ${os.loadavg()[0].toFixed(1)}; keys over budget ${scores.filter((s) => s.framesToPaint > 1).length}/${SUBJECT_KEYS} (${pct(on)} on time, p95 frames=${p95FramesToPaint(scores)}, worst ${Math.max(...scores.map((s) => s.framesToPaint))}); frames longer than 1.5R: ${longFrames.over}/${longFrames.of}, longest ${longFrames.max.toFixed(1)} ms (R=${R.toFixed(2)}); frame verdict ${summary.verdict}`);
         await subject.close();
       }
       // All soft, so that every check is made and a build that does not save while typing (the comparison) still
@@ -338,9 +342,10 @@ for (const [arm, title] of [["open", "backlinks pane open"], ["closed", "backlin
       expect.soft(Math.min(...saved), `saves while typing, per cadence: ${saved.join(", ")}`).toBeGreaterThanOrEqual(MIN_SAVES);
       // One event or one answer is not the thing measured: each save must have reached the page and, with a
       // pane or a block on screen, been answered.
-      for (const { events, answered } of reruns) {
+      for (const { events, answered, warnings } of reruns) {
         expect.soft(events, "index events handed to the page").toBeGreaterThanOrEqual(MIN_SAVES);
         if (arm !== "closed") expect.soft(answered, `answered ${arm === "open" ? "backlinks reads" : "query runs"} on ${events} events`).toBeGreaterThanOrEqual(MIN_SAVES);
+        if (arm === "open") expect.soft(warnings, `answered warnings reads on ${events} events`).toBeGreaterThanOrEqual(MIN_SAVES);
       }
       if (pane === "closed") expect.soft(readsSeen, "no backlinks reads with the pane closed").toEqual([0, 0]);
       expect.soft(verdicts, "every cadence must be PASS; INDETERMINATE is not a pass").toEqual(["PASS", "PASS"]);

@@ -317,6 +317,13 @@ fn serve(
                 .or_default()
                 .push(ms);
         }
+        // Warnings reads that brought no answer, counted the same way.
+        if command == "note_warnings" && result["kind"] != "ready" {
+            guard
+                .entry("note_warnings.refused".to_owned())
+                .or_default()
+                .push(ms);
+        }
         // A refused save stops part-way; its partial phases would skew the table.
         if result.get("__error").is_none() {
             for (index, phase) in phases.iter().enumerate() {
