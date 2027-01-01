@@ -313,3 +313,60 @@ fn a_rebuild_that_panics_lets_go_of_the_index() {
     wait_ready(&state);
     state.close_vault();
 }
+
+/// #455: the folder goes while a rebuild of the index in use reads the notes. The state is
+/// `Unavailable` and not `Ready`; with the folder back a try has every note. The folder
+/// watch never looks, so only the rebuild can say it. (Windows refuses the rename.)
+#[cfg(unix)]
+#[test]
+fn a_folder_that_goes_during_a_rebuild_leaves_the_index_unavailable() {
+    let base = crate::test_temp_dir().join(format!("serat-rebuild-swap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (root, away) = (base.join("vault"), base.join("away"));
+    std::fs::create_dir_all(&root).expect("fixture");
+    let _base = crate::TestDir::new(base);
+    for n in 0..12 {
+        std::fs::write(root.join(format!("{n}.md")), "text\n").expect("fixture");
+    }
+    let hour = Duration::from_secs(3600);
+    let state = AppState::with_settings(
+        Arc::new(Startup::begin()),
+        Boot::default(),
+        Settings::default(),
+    )
+    .with_walk_gate(Duration::ZERO)
+    .with_open_hooks(super::OpenHooks {
+        folder_timing: Some((hour, hour)),
+        ..super::OpenHooks::default()
+    });
+    let vault_id = state.open_vault(args(&root)).expect("open").vault_id;
+    wait_ready(&state);
+    let mut parts = state.rebuild_parts().expect("open");
+    let reads = std::sync::atomic::AtomicUsize::new(0);
+    let swap = (root.clone(), away.clone());
+    parts.hooks.loading = Some(Arc::new(move || {
+        if reads.fetch_add(1, Ordering::SeqCst) == 10 {
+            std::fs::rename(&swap.0, &swap.1).expect("move away");
+            std::fs::create_dir(&swap.0).expect("the mount point");
+        }
+    }));
+    start(parts)
+        .join()
+        .expect("rebuild")
+        .expect_err("no folder to build in");
+    let now = state.index_status().state;
+    assert!(matches!(now, IndexState::Unavailable { .. }), "{now:?}");
+    assert!(std::fs::read_dir(&root).expect("dir").next().is_none());
+
+    std::fs::remove_dir(&root).expect("the mount point goes");
+    std::fs::rename(&away, &root).expect("move back");
+    state
+        .retry_index(&crate::ipc::RetryIndexArgs { vault_id })
+        .expect("try");
+    wait_ready(&state);
+    let now = state.index_status().state;
+    assert!(
+        matches!(now, IndexState::Ready { note_count: 12 }),
+        "{now:?}"
+    );
+}

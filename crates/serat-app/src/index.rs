@@ -2326,4 +2326,55 @@ mod tests {
         assert!(opener.into_handle().is_none(), "nothing was built");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// #455: the folder goes while an opening's build reads the notes, and an empty one
+    /// stands at its path. The state is `Unavailable`, never `Ready` without the rest;
+    /// with the folder back a try has every note. (Windows refuses the rename.)
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_goes_during_an_openings_build_leaves_the_index_unavailable() {
+        let base = crate::test_temp_dir().join(format!("serat-open-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, away) = (base.join("vault"), base.join("away"));
+        std::fs::create_dir_all(&root).expect("fixture");
+        let _base = crate::TestDir::new(base);
+        for n in 0..12 {
+            std::fs::write(root.join(format!("{n}.md")), "text\n").expect("fixture");
+        }
+        let vault = Arc::new(serat_vault::Vault::open(&root).expect("vault"));
+        let states: Arc<Mutex<Vec<IndexState>>> = Arc::default();
+        let said = Arc::clone(&states);
+        let publish = move |state| said.lock().expect("states").push(state);
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let swap = (root.clone(), away.clone());
+        let mut opener = SeratIndexOpen {
+            loading: Some(Hook(Arc::new(move || {
+                if reads.fetch_add(1, Ordering::SeqCst) == 10 {
+                    std::fs::rename(&swap.0, &swap.1).expect("move away");
+                    std::fs::create_dir(&swap.0).expect("the mount point");
+                }
+            }))),
+            ..SeratIndexOpen::default()
+        };
+        opener.expect_folder(Arc::clone(&vault));
+        opener.open_cancellable(&root, &index_dir_for(&root), &publish, &|| false);
+        let last = states.lock().expect("states").pop();
+        assert!(
+            matches!(last, Some(IndexState::Unavailable { .. })),
+            "{last:?}"
+        );
+        assert!(opener.into_handle().is_none());
+        assert!(std::fs::read_dir(&root).expect("dir").next().is_none());
+
+        std::fs::remove_dir(&root).expect("the mount point goes");
+        std::fs::rename(&away, &root).expect("move back");
+        let mut again = SeratIndexOpen::default();
+        again.expect_folder(vault);
+        again.open_cancellable(&root, &index_dir_for(&root), &publish, &|| false);
+        let last = states.lock().expect("states").pop();
+        assert!(
+            matches!(last, Some(IndexState::Ready { note_count: 12 })),
+            "{last:?}"
+        );
+    }
 }
