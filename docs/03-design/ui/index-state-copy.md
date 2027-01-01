@@ -158,18 +158,18 @@ Serves: FR-NAV-02, FR-VLT-04, NFR-USE-01, NFR-USE-02, NFR-REL-01. Behaviour: arc
 
 | When | The line about the notes |
 |---|---|
-| No `not saved` line stands, cause `locked` or `other` | `The notes Serat has saved are safe: the index is only a copy of them.` |
-| No `not saved` line stands, cause `disk_full` or `read_only` | `The notes Serat has saved are safe. Saving may fail too: if the status bar says a note is not saved, deal with that first.` |
-| A `not saved` line stands (#374), whatever the cause | In `text-primary`, placed above item 2, after the `accent-error` dot of the strip's `not saved` line (`aria-hidden`): `A note is not saved. See to that first, in the status bar, and do not close Serat before it is saved.` No line says that notes are safe |
+| No `not saved` line stands, cause `locked` or `other` | `This does not harm your notes: the index is only a copy of them.` |
+| No `not saved` line stands, cause `disk_full` or `read_only` | `This does not harm the notes Serat has saved. Saving may fail too: if the status bar says a note is not saved, deal with that first.` |
+| A `not saved` line stands (#374), whatever the cause | In `text-primary`, placed above item 2, after the `accent-error` dot of the strip's `not saved` line (`aria-hidden`): `A note is not saved. See to that first, in the status bar, and do not close Serat before it is saved.` No line about the saved notes is added |
 
-A `not saved` line here is any line on the strip that says text is not saved and can still be: a failed save, `Not saved — file changed on disk`, and a note that came back without its unsaved text. `Changes lost` does not count: nothing is left to save, and the saved notes are still safe.
+A `not saved` line here is any line on the strip that says text is not saved and can still be: a failed save, `Not saved — file changed on disk`, a refused vault switch, and a note that came back without its unsaved text. `Changes lost` does not count: nothing is left to save, and the saved notes are still safe.
 
 The panel follows the strip while it is open: the `not saved` line coming or going changes this line, and a new cause changes item 3.
 
 **Beside the other facts.**
 
 - The `not saved` line (#374) is the more important one. It keeps its own place and words, is never narrower than with `index: ready` beside it, and nothing covers it. For that, while such a line stands the item keeps the width the index state would have, and gives way as it would, though `Search behind` is shorter: the state's text holds the place, not visible and `aria-hidden`. The empty space after the words is accepted. It is not part of the button.
-- `Search is off` (#394) and the rebuilding and opening words never show with this: `behind` is sent only in `Ready`. While the vault folder cannot be used (#399), that section's words take the place and this is not shown. Until #399 is built the field must not be sent: it would leave `index: ready` standing over an index that is behind.
+- `Search is off` (#394) and the rebuilding and opening words never show with this: `behind` is sent only in `Ready`. While the vault folder cannot be used (#399), that section's words take the place and this is not shown. Until those words are built, `behind` is sent as it stands and a vault folder that is gone has no words of its own: when a held batch or a failed comparison has stood for 10 seconds the strip says `Search is behind`, with the cause the index has, and otherwise `index: ready`, as before #423. Nothing here advises a rebuild or closing Serat, and opening the vault again discards nothing, since a switch is refused while the open note is not saved. The front end cannot know that the folder is there, so no line says that the notes are safe, only that the index does them no harm.
 - The count of notes Serat could not read (#402) and the other counts stay as they are. A note set aside is in that count and does not make search behind. The one exception is the note whose row cannot be stored (above): the count and the list do not have it, unless an older row with a reason stayed.
 - In *The strip when crowded* it is a button: its own text, never shrinking, and it wraps like the others.
 
