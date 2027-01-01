@@ -410,8 +410,60 @@ architecture.md §3.1.1 item 6 rules that the vault is not changed unless the op
 
 - A conflict, a passing write error, a slow save and a deleted note with nothing typed end inside Serat.
 - A file that stays unwritable ends by putting the text back to what was last saved, which counts as saved and writes nothing.
-- **A deleted note with typed text that cannot be recreated** has no way out that the panel can offer. The user copies the text and closes the window, which the ruling never blocks and which discards without asking.
+- **A deleted note with typed text that cannot be recreated** has no way out that the panel can offer. The user copies the text and closes the window, which stays once and then discards (*Closing the window over unsaved text*, below).
 - **Undo is not offered for that last case,** though it can work (read from the code at 53040f3, not run). Undoing back to exactly the last saved text leaves a buffer with nothing to save, and opening another note then leaves the deleted one. But a deleted note is not saved by the timers, so the dirty dot does not go to say when that point is reached, and undoing everything passes it if the note was saved since it was opened.
+
+### Closing the window over unsaved text (#472; FR-EDT-01, NFR-REL-01, NFR-USE-02; US-06, ADR-0008)
+
+architecture.md §3.1.1, *Closing the window over unsaved text*, rules when the window stays. Not built. This gives the words; the line, panel and place are those of a refused switch. The two events carry `window`, and `true` picks the words here.
+
+**While the window waits.** The editor is read-only as for a switch, here for up to 8 s. An open quick switcher, palette or menu closes. If the wait passes 500 ms, the strip's message says `Saving before closing Serat…`, once, in the same `role="status"` node as the switch's. Once the page has answered that everything is saved, the message is `Closing Serat…` instead, since the window may still wait for other work. It goes when the window goes or stays.
+
+**The window stays.** On `app://closing-cancelled` with `window: true`, when something is unsaved:
+
+`Serat not closed: <path> is not saved`
+
+`<path>` follows the file-name rule of `search-panel.md`, *Hits in binaries*. Under it in the panel are what to do, from the table, and then, as its own paragraph, the ending.
+
+| Why | What to do |
+|---|---|
+| The save was refused (read-only file, full disk, mixed line endings, any other) | `Serat could not save it. Fix what stops the save, such as a read-only file or a full disk, then save and close the window. Or copy your text to another app.` |
+| It has a conflict with the file on disk | `Choose a version in the notice on the note, then close the window.` |
+| It was deleted on disk, and nothing was typed | `It was deleted on disk. Save to recreate it, or open another note to leave it. Then close the window.` |
+| It was deleted on disk, with typed text | `It was deleted on disk. Save to recreate it, then close the window. If it cannot be saved, copy the text first.` |
+| Its save was refused because the file changed on disk, and the difference has not arrived after 5 s (#411) | `It changed on disk, and Serat is still comparing the two. Wait a moment, then close the window. If this stays, copy the text first.` |
+| Its save is still running, or no other cause is known | `It is not saved yet. Wait a moment, then close the window. If it stays unsaved, the drive or network may not be answering: check it, or copy your text to another app.` |
+
+**Where the front end knows that the vault folder is the cause** (`IndexStatus.vault_folder`, or the `IoCause` of the failed save), that wins over the table, and the advice that the first cut puts under the failure's line (`index-state-copy.md`, *The vault folder cannot be used*) is left out while this line shows.
+
+| Folder | What to do |
+|---|---|
+| Missing | `Serat cannot find the vault folder. Reconnect the drive, or put the folder back, and Serat saves by itself. Or copy your text to another app.` |
+| Not answering | `The vault folder is not answering. Check the drive or the network connection. Serat saves by itself when it answers. Or copy your text to another app.` |
+| Not recognised | `The vault folder is not recognised. If your drive is not connected, connect it. If it is, copy your text to another app.` |
+
+**The ending** changes a minute after the event arrives, because by then one more close no longer closes.
+
+| When | Ending |
+|---|---|
+| For 60 s | `To close anyway, close the window again within a minute. What is not saved is then lost.` |
+| After that | `Closing the window twice within a minute closes Serat, and what is not saved is lost.` |
+
+The page's timer starts after serat-app's, so the first ending can outlast the real minute only by the time the event takes. Closing then warns again, which loses nothing. The change of ending is silent and moves no focus. A later time the window stays, the line is shown and heard again, and the minute starts anew.
+
+**If the save went through after all,** nothing is unsaved and there is no line. The strip's message says `Serat not closed: saving took too long. It is saved now, so close it again.`, politely. The same message takes the line's place if the line showed the last row of the first table (a save still running) and that save then succeeds.
+
+**Focus and speech.** As for a refused switch: the panel opens by itself and takes the focus, `role="dialog"`, `aria-modal="false"`, named by the line and described by what to do and the ending. That is the one time it is spoken; the line has no live region of its own. A save that fails in the close's own flush does not also say `Not saved. The status bar says why.` `Esc` closes the panel and returns to the editor, which is writable with its text, selection and undo history. The line stays in the strip until the text is saved. There is no button that closes or discards.
+
+**One line for one fact.** This line and `vault not switched: …` share one place, and the newer replaces the older. The failure's own line (`not saved: <reason>`, with its `System message:`) stays under it, since it alone says why. While a conflict or the save-blocked line shows, *The not-saved line* already says what is left out.
+
+**Several notes.** The editor holds one buffer today, so one note at most keeps the window. Lines for `last changes lost` do not keep it. If more than one ever can, the line ends `<path> and 1 more note are not saved`, or `and <n> more notes are not saved`, and the panel gives each its path and what to do, with one ending.
+
+**Narrow.** Below `layout.breakpoint-compact` the strip reads `Not saved`, as for any line of this item, and the panel, which opens by itself, spans the window with the line in full. Above it the line is cut at its end, and `Serat not closed:` stays.
+
+**A minimised window.** The close can come from the task bar or the dock. When the window stays, serat-app un-minimises it and gives it the system's focus, or the line is never seen. Asked of the architect; the ruling does not say it.
+
+**Where the words say that closing discards the text,** in the switch's table above and in `index-state-copy.md`, they stay. The first close of the window now warns, but *Quit* on macOS and a logout on Windows and macOS ask nothing, so a promise of a warning would not always hold.
 
 ### States (split mode)
 | State | Presentation |
