@@ -53,9 +53,22 @@ libc = "0.2.189"
 [target.'cfg(windows)'.dependencies]
 # Asks this process's own token whether it is in a container (#258), with no `unsafe`.
 win-custody = { workspace = true }
+# The declaration of SetErrorMode, for the one `unsafe` call (ADR-0024 Amendment 9
+# section 4). Already in the tree through win-custody; MIT OR Apache-2.0.
+windows-sys = { version = "0.61.2", features = ["Win32_System_Diagnostics_Debug"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 
-[lints]
-workspace = true
+# A copy of the workspace's lints, because a crate cannot weaken an inherited `forbid`
+# and this one holds the only allowed `unsafe` call (ADR-0024 Amendment 9 section 4).
+# Each binary forbids it again. `tests/unsafe_rule.rs` fails if anything else differs.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+todo = "warn"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

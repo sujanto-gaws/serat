@@ -1,19 +1,22 @@
-# Task #258 (NFR-SEC-03, ADR-0024 Amendment 9 section 4, the ruling on crash dumps): which
-# measure leaves nothing of a confined probe that crashes while full dumps are switched on.
+# Task #258 (NFR-SEC-03, ADR-0024 Amendment 9 section 4, *The proposal*): whether a probe
+# that crashes holding document text, with full dumps switched on, leaves nothing of it,
+# now that a worker sets its own error mode in `confirm`.
 # Run by ci.yml, windows-machine-checks, under Windows PowerShell 5.1. It changes the
-# machine (LocalDumps\probe.exe, an exclusion from error reporting) and puts it back, so it
-# refuses to run anywhere but on a GitHub-hosted runner.
+# machine (LocalDumps\probe.exe) and puts it back, so it refuses to run anywhere but on a
+# GitHub-hosted runner.
 #
 # LocalDumps\probe.exe asks for full dumps (DumpType 2) throughout. A crash is an abort or
 # a stack overflow of the probe holding a marker on its stack and heap. For each it prints
 # the dumps, the report files, the events 1000 and 1001, the error mode read in the probe
-# before it crashed, and one line that begins "LEFT". What an arm leaves is a result to
-# read and fails nothing. The exit code is 1 only if a control failed or the run could not
-# measure.
+# before it crashed, and one line that begins "LEFT". Asserted: the controls leave a dump
+# with the marker and an event 1000; the confined probe, and the unconfined one that calls
+# `confirm`, leave no dump, no report file, no event 1000 or 1001, and nothing that holds
+# the marker. A file under ProgramData\Microsoft\Windows\WER\Temp is recorded while it
+# is 0 bytes and fails the run with any content. The exit code is 1 if any of that did not
+# hold or the run could not measure.
 #
-# Run 52902763644 (b6446d3) measured the confined probe as it is (the abort left a dump,
-# the overflow nothing) and the exclusion for the current user (the same), so neither is
-# repeated here.
+# The candidates measured before the call was built (runs 52902763644, 52905024745 and
+# 52906630469) are recorded in the amendment.
 #
 # Those arms are the part "dumps". The part "reports" is the other case, a machine where
 # nobody switched dumps on: no LocalDumps for probe.exe, and Windows told to keep every
@@ -42,18 +45,15 @@ $probeKey = "$dumpsKey\probe.exe"
 $werKey = "SOFTWARE\Microsoft\Windows\Windows Error Reporting\ExcludedApplications"
 $excludedKeys = @{ HKCU = "HKCU:\$werKey"; HKLM = "HKLM:\$werKey" }
 
-# The controls first and last. Mode is the error mode this script has, and hands on, while
-# the arm runs. Excluded is the hive the exclusion by name is in, if any.
+# The controls first and last. Mode is the error mode this script has, and hands on,
+# while the arm runs: 0 in every arm, so what an Asserted arm does not leave is the work
+# of the mode the probe sets on itself in `confirm`, as a worker does. A confined stack
+# overflow leaves nothing even without it, so arm 3 is what shows the call for that one.
 $arms = @(
-    @{ Name = "1 control, unconfined"; Confined = "unconfined"; Mode = 0; Excluded = $null; Control = $true; Kinds = "abort", "overflow" },
-    @{ Name = "4 B: confined, inherited mode 0x3"; Confined = "confined"; Mode = 3; Excluded = $null; Control = $false; Kinds = "abort", "overflow" },
-    # Needs an administrator, so it could not be Serat's own measure: it says whether an
-    # exclusion stops a LocalDumps dump at all. The confined overflow is silent without it.
-    @{ Name = "3b confined, name excluded for all users"; Confined = "confined"; Mode = 0; Excluded = "HKLM"; Control = $false; Kinds = @("abort") },
-    # The error mode without the container and its job: is it the mode or the job's flag
-    # that keeps the confined overflow silent?
-    @{ Name = "6 unconfined, inherited mode 0x3"; Confined = "unconfined"; Mode = 3; Excluded = $null; Control = $false; Kinds = "abort", "overflow" },
-    @{ Name = "5 control again, unconfined"; Confined = "unconfined"; Mode = 0; Excluded = $null; Control = $true; Kinds = "abort", "overflow" }
+    @{ Name = "1 control, unconfined"; Confined = "unconfined"; Mode = 0; Control = $true; Asserted = $false; Kinds = "abort", "overflow" },
+    @{ Name = "2 the worker: confined"; Confined = "confined"; Mode = 0; Control = $false; Asserted = $true; Kinds = "abort", "overflow" },
+    @{ Name = "3 unconfined, calls confirm"; Confined = "confirm"; Mode = 0; Control = $false; Asserted = $true; Kinds = "abort", "overflow" },
+    @{ Name = "4 control again, unconfined"; Confined = "unconfined"; Mode = 0; Control = $true; Asserted = $false; Kinds = "abort", "overflow" }
 )
 $expected = ($arms | ForEach-Object { $_.Kinds.Count } | Measure-Object -Sum).Sum
 
@@ -122,25 +122,30 @@ function Start-Test([string] $exe) {
     return [System.Diagnostics.Process]::Start($start)
 }
 
-# The probe's error mode, read while it waits for its marker. $null: not read.
-function Read-Probe-Mode($test) {
+# The probe's error mode, read while it waits for its marker. $null: not read. A probe
+# that sets the mode itself ($sets) may be found before it has, so it is read again for up
+# to 3 s until it has SEM_NOGPFAULTERRORBOX.
+function Read-Probe-Mode($test, [bool] $sets) {
     if (-not $readerAgrees) { return $null }
+    $mode = $null
+    $again = 15
     for ($i = 0; $i -lt 300 -and -not $test.HasExited; $i++) {
         $probe = @(Get-Process -Name probe -ErrorAction SilentlyContinue)
         if ($probe.Count -eq 1) {
-            try { return Get-Mode-Of $probe[0].Handle }
-            catch { Write-Host "  the probe's error mode was not read: $_"; return $null }
+            try { $mode = Get-Mode-Of $probe[0].Handle }
+            catch { Write-Host "  the probe's error mode was not read: $_"; return $mode }
+            if (-not $sets -or ($mode -band 2) -or $again-- -le 0) { return $mode }
         }
         Start-Sleep -Milliseconds 200
     }
-    return $null
+    return $mode
 }
 
 # One crash. Ran is $true only if that one test passed.
-function Invoke-Probe([string] $exe) {
+function Invoke-Probe([string] $exe, [bool] $sets) {
     $test = Start-Test $exe
     $output = $test.StandardOutput.ReadToEndAsync()
-    $mode = Read-Probe-Mode $test
+    $mode = Read-Probe-Mode $test $sets
     $test.WaitForExit()
     $said = @($output.Result -split "`r?`n" | Where-Object { $_ })
     $said | ForEach-Object { Write-Host "  | $_" }
@@ -245,13 +250,18 @@ function Read-New-Events([datetime] $since, $ids, [string] $crash) {
 }
 
 # Nothing left under mode 0x3 means the mode arrived and works. Something left says so only
-# if the probe is seen to have had it.
+# if the probe is seen to have had it. A probe that calls `confine` or `confirm` sets the
+# mode itself, whatever it inherited.
 function Test-Mode-Arrived($arm, [string] $kind, $read, [bool] $something) {
     $arrived = $null -ne $read -and ($read -band 2) -eq 2
-    if (($arm.Mode -band 2) -and $something -and -not $arrived) {
+    if ($arm.Confined -ne "unconfined") {
+        if ($null -ne $read -and -not $arrived) {
+            Add-Problem "$($arm.Name), ${kind}: the probe did not set SEM_NOGPFAULTERRORBOX on itself"
+        }
+    } elseif (($arm.Mode -band 2) -and $something -and -not $arrived) {
         Add-Problem "$($arm.Name), ${kind}: something was left, and the probe is not seen to have had the mode, so this shows nothing"
     }
-    if (-not ($arm.Mode -band 2) -and $arrived) {
+    if ($arm.Confined -eq "unconfined" -and -not ($arm.Mode -band 2) -and $arrived) {
         Add-Problem "$($arm.Name), ${kind}: the probe had SEM_NOGPFAULTERRORBOX, which this arm is without"
     }
 }
@@ -268,7 +278,7 @@ function Measure-Crash($arm, [string] $kind, [string] $exe, [string] $dumpFolder
     $env:SERAT_CRASH_KIND = $kind
     # The probe waits this long for its marker, in which its error mode is read.
     $env:SERAT_CRASH_HOLD_MS = "5000"
-    $crash = Invoke-Probe $exe
+    $crash = Invoke-Probe $exe ($arm.Confined -ne "unconfined")
     Remove-Item Env:\SERAT_MARKER, Env:\SERAT_CRASH_ARM, Env:\SERAT_CRASH_KIND, Env:\SERAT_CRASH_HOLD_MS
     $mode = if ($null -eq $crash.Mode) { "not read" } else { "0x{0:x}" -f $crash.Mode }
     if (-not $crash.Ran) { Add-Problem "$($arm.Name), ${kind}: the crash did not happen as expected" }
@@ -279,11 +289,19 @@ function Measure-Crash($arm, [string] $kind, [string] $exe, [string] $dumpFolder
     }
     if ($i -ge 180) { Add-Problem "$($arm.Name), ${kind}: WerFault was still running after 200 s" }
 
-    $dumps = 0; $holding = 0; $reports = 0; $others = 0
+    $dumps = 0; $holding = 0; $reports = 0; $others = 0; $marks = 0; $empty = 0
+    $werTemp = "$env:ProgramData\Microsoft\Windows\WER\Temp\"
+    $filled = @()
     foreach ($file in @(Get-New-Files $since $dumpFolder $seen)) {
         $seen[$file.FullName] = $true
         $holds = Test-File-Holds $file.FullName $marker
         $marked = if ($null -eq $holds) { "not readable" } elseif ($holds) { "HOLDS THE MARKER" } else { "no marker" }
+        if ($holds) { $marks += 1 }
+        if ($file.FullName.StartsWith($werTemp, [StringComparison]::OrdinalIgnoreCase)) {
+            # The size as it is now: the listing may be from before it was written to.
+            $file.Refresh()
+            if ($file.Length -eq 0) { $empty += 1 } else { $filled += "$($file.FullName) ($($file.Length) bytes)" }
+        }
         if (Test-Is-Dump $file.FullName) {
             $dumps += 1
             if ($holds) { $holding += 1 }
@@ -300,13 +318,15 @@ function Measure-Crash($arm, [string] $kind, [string] $exe, [string] $dumpFolder
     $events = Read-New-Events $since $ids "$($arm.Name), $kind"
     $first = $events.First; $second = $events.Second
 
-    $left = "LEFT $($arm.Name), ${kind}: $dumps dumps ($holding with the marker), $reports report files, $first events 1000, $second events 1001, $others other new files; error mode in the probe: $mode"
+    $left = "LEFT $($arm.Name), ${kind}: $dumps dumps ($holding with the marker), $reports report files, $first events 1000, $second events 1001, $others other new files ($empty empty in WER\Temp); error mode in the probe: $mode"
     Write-Host $left
     if ($arm.Control -and ($holding -eq 0 -or $first -eq 0)) {
         Add-Problem "$($arm.Name), ${kind}: the control left no dump with the marker, or no event 1000"
     }
-    # Nothing left under mode 0x3 means the mode arrived and works. Something left says so
-    # only if the probe is seen to have had it.
+    if ($arm.Asserted -and ($dumps + $reports + $first + $second + $marks + $filled.Count) -gt 0) {
+        $also = if ($filled) { "; with content in WER\Temp: $($filled -join ', ')" } else { "" }
+        Add-Problem "$($arm.Name), ${kind}: something was left, so the measure did not hold$also"
+    }
     $something = $dumps + $reports + $first -gt 0
     Test-Mode-Arrived $arm $kind $crash.Mode $something
     return $left
@@ -336,9 +356,7 @@ function Remove-Name-Exclusion([string] $hive) {
 function Measure-Dumps([string] $exe) {
     foreach ($path in $excludedKeys.Values) { if ($null -ne (Get-Excluded-Value $path)) { throw "probe.exe is excluded already in $path" } }
     if (Test-Path $probeKey) { throw "$probeKey is there already" }
-    $hadDumpsKey = Test-Path $dumpsKey
-    $had = @{ $dumpsKey = $hadDumpsKey }
-    foreach ($path in $excludedKeys.Values) { $had[$path] = Test-Path $path }
+    $had = @{ $dumpsKey = Test-Path $dumpsKey }
     try {
         New-Item -Path $probeKey -Force | Out-Null
         New-ItemProperty -Path $probeKey -Name DumpFolder -PropertyType ExpandString -Value $dumpFolder -Force | Out-Null
@@ -347,9 +365,7 @@ function Measure-Dumps([string] $exe) {
         New-ItemProperty -Path $probeKey -Name DumpCount -PropertyType DWord -Value 50 -Force | Out-Null
 
         foreach ($arm in $arms) {
-            $added = $null
             try {
-                if ($arm.Excluded) { $added = $excludedKeys[$arm.Excluded]; Add-Name-Exclusion $arm.Excluded }
                 Set-Mode $arm.Mode
                 $mode = Get-Mode
                 Write-Host ""
@@ -362,7 +378,6 @@ function Measure-Dumps([string] $exe) {
                 Add-Problem "$($arm.Name) was not measured: $_"
             } finally {
                 Set-Mode 0
-                if ($added) { Remove-Name-Exclusion $arm.Excluded }
             }
         }
 
@@ -372,6 +387,10 @@ function Measure-Dumps([string] $exe) {
         foreach ($entry in @(Get-Probe-Events $started | Where-Object { $_.Id -eq 1001 })) {
             $of = @(Get-Report-Ids $entry.Text | Where-Object { $ids.ContainsKey($_) } | ForEach-Object { $ids[$_] })
             Write-Host "  $($entry.Time): $(if ($of) { $of[0] } else { 'of no crash above' })"
+            # A crash that left no event at its time has no id here.
+            if (-not $of -or $of[0] -notmatch "control") {
+                Add-Problem "an event 1001 of probe.exe came that is not a control's"
+            }
         }
     } finally {
         if (Test-Path $probeKey) { Remove-Item -Path $probeKey -Recurse -Force }
@@ -430,7 +449,7 @@ function Measure-Report($arm, [string] $kind, [string] $exe) {
     $env:SERAT_CRASH_ARM = $arm.Confined
     $env:SERAT_CRASH_KIND = $kind
     $env:SERAT_CRASH_HOLD_MS = "5000"
-    $crash = Invoke-Probe $exe
+    $crash = Invoke-Probe $exe ($arm.Confined -ne "unconfined")
     Remove-Item Env:\SERAT_MARKER, Env:\SERAT_CRASH_ARM, Env:\SERAT_CRASH_KIND, Env:\SERAT_CRASH_HOLD_MS
     if (-not $crash.Ran) { Add-Problem "$($arm.Name), ${kind}: the crash did not happen as expected" }
     # The same wait for every arm: nothing left means something only if a report had the
@@ -706,12 +725,12 @@ try {
 Write-Host ""
 if ($problems.Count -gt 0) {
     $problems | ForEach-Object { Write-Host "PROBLEM: $_" }
-    Write-Host "RESULT: the run counts for nothing, or not for every arm"
+    Write-Host "RESULT: the measure did not hold, or the run counts for nothing or not for every arm"
     exit 1
 }
 if ($nothing.Count -gt 0) {
     Write-Host "RESULT: nothing shown for $($nothing -join ' and ') in the part reports"
     exit 1
 }
-Write-Host "RESULT: measured; the controls held. Read the LEFT and SHOWN lines."
+Write-Host "RESULT: measured; what is asserted held. Read the LEFT and SHOWN lines."
 exit 0

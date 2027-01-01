@@ -224,10 +224,11 @@ jobs:
             "RESULT: after: $after"
             if ($after -ne $before) { throw "the firewall was not restored: $before, now $after" }
           }
-      # Which measure leaves nothing of a confined probe that crashes, with full dumps on
-      # and, apart from that, with dumps off and reports kept (ADR-0024 Amendment 9 section
-      # 4). Only the controls and the script's own working are asserted; what each arm
-      # leaves is read from the LEFT and SHOWN lines. A dispatch runs the part "dumps"
+      # That a probe which crashes holding text leaves nothing, with full dumps on, now
+      # that a worker sets its own error mode (ADR-0024 Amendment 9 section 4); and, apart
+      # from that, what is left with dumps off and reports kept. The part "dumps" asserts
+      # its controls, the confined probe and the one that calls `confirm`. Of the part
+      # "reports" only the controls are; the rest is read from its lines. A dispatch runs the part "dumps"
       # unless another is chosen. "reports" and "all" can only fail: the job runs on a
       # hosted runner alone, which leaves no report even of its unconfined control. They
       # are kept for the log such a run prints.
@@ -281,6 +282,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --target x86_64-pc-windows-gnu --workspace --tests
       - run: cargo check --target x86_64-pc-windows-gnu -p serat-extract --features windows-workers --tests
+      # The one `unsafe` call is behind cfg(windows), so the Linux clippy job does not see
+      # it or the lints that hold it (#258; ADR-0024 Amendment 9 section 4).
+      - run: cargo clippy --target x86_64-pc-windows-gnu -p serat-extract-worker --all-targets -- -D warnings
 
   # Task #119: the npm half of NFR-SEC-07 (US-42, NFR-PRF-08): app/'s dependencies are audited,
   # licence-checked and registry-only, per /npm-deny.json (the npm counterpart of deny.toml).
