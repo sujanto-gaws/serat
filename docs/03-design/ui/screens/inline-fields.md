@@ -188,11 +188,13 @@ No IPC on any keystroke. A line longer than 5,000 characters is not scanned for 
 
 ## IPC data needed
 
-In `contracts/ipc.rs` and architecture.md §5.6; the command is built, and nothing in the front end calls it yet. A type left out of a `truncated` answer is treated as undeclared.
+In `contracts/ipc.rs` and architecture.md §5.6; the command is built, and the editor calls it (#366). A type left out of a `truncated` answer is treated as undeclared.
 
 | Need | Shape | Refresh |
 |---|---|---|
 | Active declarations | `type_registry() -> IndexRead<TypeRegistry>`: each type's `name`, and its `fields` in order with `name`, `kind`, `list`, `required`, `values`, `default` | Vault open, index becoming ready, every `index://changed`; redraw only if the answer differs |
+
+**The types belong to one vault.** After a vault switch they are *loading* until the new vault has answered: nothing is marked or offered from the old vault's types, and an answer that arrives late for the old vault is dropped. Meanwhile keys are quiet and the field popup reads `Reading types…`, as at a first open.
 
 The note's own type needs no command: it is read from the buffer. Value checks repeat `serat_core::coerce` (`number`, `date`, `boolean`) in TypeScript, on the value with its matching quotes removed (`due:: "2026-01-09"` fits a date). One shared fixture is run by both sides so they cannot drift. It covers literals and their verdicts, and field positions: every row of the tables of ADR-0021 Amendment 1 §1 (whose field it is) and §2 (the grammar).
 
