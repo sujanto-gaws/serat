@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::cli::Boot;
 use crate::ipc::{
-    ExternalChange, IndexState, IoCause, IpcError, NoteBufferArgs, OpenVaultArgs, Patch, Pos,
-    ReadFileArgs, RetryIndexArgs, SavePatchArgs, TreeMessage, VaultFolderProblem,
+    ExternalChange, FlushAckArgs, IndexState, IoCause, IpcError, NoteBufferArgs, OpenVaultArgs,
+    OpeningReason, Patch, Pos, ReadFileArgs, RetryIndexArgs, SavePatchArgs, TreeMessage,
+    VaultFolderProblem,
 };
 use crate::settings::Settings;
 use crate::startup::Startup;
@@ -37,27 +38,43 @@ fn token_there(root: &Path) -> bool {
 struct Open {
     dir: crate::TestDir,
     root: PathBuf,
-    state: AppState,
+    state: Arc<AppState>,
     vault_id: String,
     changes: Arc<Mutex<Vec<ExternalChange>>>,
 }
 
 impl Open {
-    fn new(name: &str, hooks: OpenHooks) -> Self {
+    fn fixture(name: &str) -> crate::TestDir {
         let dir =
             crate::test_temp_dir().join(format!("serat-folder-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("vault");
         std::fs::create_dir_all(&root).expect("fixture");
         std::fs::write(root.join(NOTE), "one\n").expect("fixture");
-        let dir = crate::TestDir::new(dir);
-        let state = AppState::with_settings(
-            Arc::new(Startup::begin()),
-            Boot::default(),
-            Settings::default(),
-        )
-        .with_walk_gate(Duration::ZERO)
-        .with_open_hooks(hooks);
+        crate::TestDir::new(dir)
+    }
+
+    fn new(name: &str, hooks: OpenHooks) -> Self {
+        let dir = Self::fixture(name);
+        Self::in_dir(dir, hooks, |state| state)
+    }
+
+    fn in_dir(
+        dir: crate::TestDir,
+        hooks: OpenHooks,
+        adjust: impl FnOnce(AppState) -> AppState,
+    ) -> Self {
+        let root = dir.join("vault");
+        let state = adjust(
+            AppState::with_settings(
+                Arc::new(Startup::begin()),
+                Boot::default(),
+                Settings::default(),
+            )
+            .with_walk_gate(Duration::ZERO)
+            .with_open_hooks(hooks),
+        );
+        let state = Arc::new(state);
         let changes = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&changes);
         state
@@ -444,4 +461,290 @@ fn a_check_that_hangs_is_not_answering_and_holds_nothing_up() {
     open.state.close_vault();
     assert!(at.elapsed() < Duration::from_secs(20), "{:?}", at.elapsed());
     hang.store(false, Ordering::SeqCst);
+}
+
+/// A hook that hangs whoever reaches it while the switch is on, and counts them.
+#[derive(Default)]
+struct Hang {
+    on: Arc<AtomicBool>,
+    reached: Arc<AtomicUsize>,
+}
+
+impl Hang {
+    fn hook(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let (on, reached) = (Arc::clone(&self.on), Arc::clone(&self.reached));
+        Arc::new(move || {
+            reached.fetch_add(1, Ordering::SeqCst);
+            while on.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    }
+
+    fn set(&self, on: bool) {
+        self.on.store(on, Ordering::SeqCst);
+    }
+}
+
+/// An editor that says "saved" to every closing, and another folder to switch to.
+fn switch_elsewhere(open: &Open) {
+    let state = Arc::downgrade(&open.state);
+    open.state.events.install_closing(move |c| {
+        state.upgrade().expect("state").flush_ack(&FlushAckArgs {
+            vault_id: c.vault_id.clone(),
+            attempt: c.attempt,
+            saved: true,
+        });
+        true
+    });
+    let other = open.dir.join("other");
+    std::fs::create_dir_all(&other).expect("other");
+    std::fs::write(other.join("b.md"), "b\n").expect("other");
+    let opened = open
+        .state
+        .open_vault(OpenVaultArgs {
+            root: other.display().to_string(),
+        })
+        .expect("switch");
+    assert_ne!(opened.vault_id, open.vault_id);
+    open.ready();
+    assert_eq!(open.folder(), None);
+}
+
+fn close_the_window(open: &Open) {
+    let opening = open.state.lock_opening();
+    open.state
+        .close_after_flush(&opening, Duration::from_millis(200));
+    assert_eq!(open.state.vault_id(), None);
+}
+
+/// Well under anything a hang would take, and over what a loaded machine needs.
+fn held_up_by(what: &str, act: impl FnOnce()) {
+    let at = Instant::now();
+    act();
+    assert!(
+        at.elapsed() < Duration::from_secs(30),
+        "{what}: {:?}",
+        at.elapsed()
+    );
+}
+
+/// Section 8, test 3, serat-app's half: a note changed while the folder was away is never
+/// saved over, and the pane gets the change as edits against its base, to merge with its
+/// unsaved text or to find them in conflict (the front end's, ADR-0016 §4).
+#[test]
+fn a_note_changed_while_away_that_has_unsaved_text_is_not_saved_over() {
+    let open = Open::quick("unsaved");
+    std::fs::write(open.root.join(NOTE), "one\ntwo\n").expect("fixture");
+    let base = open.pane();
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    assert!(open.save(&base, "mine").is_err());
+    open.come_back_as_a_copy("one\nsix\n");
+
+    assert!(matches!(
+        open.save(&base, "my!"),
+        Err(IpcError::StaleHash { .. })
+    ));
+    wait_until("the change", || !open.changes().is_empty());
+    let [
+        ExternalChange::Changed {
+            base_hash,
+            new_hash,
+            edits,
+            whole: false,
+            ..
+        },
+    ] = &open.changes()[..]
+    else {
+        panic!("{:?}", open.changes());
+    };
+    assert_eq!(base_hash, &base);
+    assert!(edits.iter().all(|e| e.from.line == 1), "{edits:?}");
+    // The merge: the unsaved line and the other writer's.
+    open.save(new_hash, "my!").expect("merged");
+    assert_eq!(
+        std::fs::read_to_string(open.root.join(NOTE)).expect("note"),
+        "my!\nsix\n"
+    );
+}
+
+/// Section 8, test 6's second half: the first identity, and no token.
+#[test]
+fn a_return_with_the_first_identity_and_no_token_asks() {
+    let open = Open::quick("no-token");
+    let base = open.pane();
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    for entry in std::fs::read_dir(open.away().join(".serat")).expect(".serat") {
+        let entry = entry.expect("entry");
+        if entry.file_name().to_string_lossy().starts_with("session-") {
+            std::fs::remove_file(entry.path()).expect("token");
+        }
+    }
+    std::fs::write(open.away().join(NOTE), "six\n").expect("changed while away");
+    open.move_back();
+    open.back();
+
+    std::thread::sleep(EVERY * 6);
+    assert!(open.changes().is_empty(), "{:?}", open.changes());
+    assert!(matches!(
+        open.state.request_external_diff(&buffer(&base)),
+        Err(IpcError::StaleHash { .. })
+    ));
+}
+
+fn hung_check(name: &str) -> (Open, Hang) {
+    let hang = Hang::default();
+    let open = Open::new(
+        name,
+        OpenHooks {
+            folder_timing: Some((EVERY, Duration::from_millis(400))),
+            folder_probe: Some(hang.hook()),
+            ..OpenHooks::default()
+        },
+    );
+    hang.set(true);
+    open.lost(VaultFolderProblem::NotAnswering);
+    (open, hang)
+}
+
+#[test]
+fn a_hung_check_does_not_hold_up_a_vault_switch() {
+    let (open, hang) = hung_check("hang-switch");
+    held_up_by("the switch", || switch_elsewhere(&open));
+    hang.set(false);
+}
+
+#[test]
+fn a_hung_check_does_not_hold_up_the_window() {
+    let (open, hang) = hung_check("hang-window");
+    held_up_by("the window", || close_the_window(&open));
+    hang.set(false);
+}
+
+/// Lost, with the old index handle still being dropped.
+fn hung_drop(name: &str) -> (Open, Hang) {
+    let hang = Hang::default();
+    hang.set(true);
+    let open = Open::new(
+        name,
+        OpenHooks {
+            folder_timing: Some((EVERY, Duration::from_secs(30))),
+            folder_drop: Some(hang.hook()),
+            ..OpenHooks::default()
+        },
+    );
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    wait_until("the drop", || hang.reached.load(Ordering::SeqCst) == 1);
+    assert_eq!(open.state.detached_writers().live_count(), 1);
+    (open, hang)
+}
+
+#[test]
+fn a_hung_drop_does_not_hold_up_closing_the_vault() {
+    let (open, hang) = hung_drop("drop-close");
+    held_up_by("the close", || open.state.close_vault());
+    hang.set(false);
+}
+
+#[test]
+fn a_hung_drop_does_not_hold_up_the_window() {
+    let (open, hang) = hung_drop("drop-window");
+    held_up_by("the window", || close_the_window(&open));
+    hang.set(false);
+}
+
+#[test]
+fn a_hung_drop_does_not_hold_up_a_vault_switch() {
+    let (open, hang) = hung_drop("drop-switch");
+    held_up_by("the switch", || switch_elsewhere(&open));
+    hang.set(false);
+}
+
+/// The return does not start a second writer beside the one still being dropped.
+#[test]
+fn a_return_during_a_hung_drop_waits_for_it() {
+    let (open, hang) = hung_drop("drop-return");
+    open.move_back();
+    wait_until("the return", || open.folder().is_none());
+    let waiting = IndexState::Opening {
+        reason: Some(OpeningReason::PreviousIndexStillClosing),
+    };
+    std::thread::sleep(EVERY * 6);
+    assert_eq!(open.state.index_status().state, waiting);
+    hang.set(false);
+    open.ready();
+}
+
+#[test]
+fn a_rebuild_is_refused_while_the_folder_is_lost() {
+    let open = Open::quick("rebuild");
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    assert!(matches!(
+        open.state.rebuild_index(),
+        Err(IpcError::Io {
+            cause: Some(IoCause::VaultFolderMissing),
+            ..
+        })
+    ));
+    assert!(!open.root.exists());
+
+    std::fs::create_dir_all(&open.root).expect("stranger");
+    open.lost(VaultFolderProblem::NotRecognised { seen: 1 });
+    assert!(matches!(
+        open.state.rebuild_index(),
+        Err(IpcError::Io {
+            cause: Some(IoCause::VaultFolderNotRecognised),
+            ..
+        })
+    ));
+    assert!(!open.root.join(".serat").exists());
+}
+
+/// The background check of an index left unclean waits out the loss.
+#[test]
+fn the_index_check_waits_while_the_folder_is_lost() {
+    let dir = Open::fixture("check");
+    // An unclean index: a copy taken while a vault has it open.
+    let first = Open::in_dir(dir, OpenHooks::default(), |state| state);
+    let marker = first.root.join(".serat");
+    let kept = first.dir.join("unclean");
+    std::fs::create_dir_all(&kept).expect("kept");
+    for entry in std::fs::read_dir(&marker).expect(".serat") {
+        let entry = entry.expect("entry");
+        if entry.file_name().to_string_lossy().starts_with("index.db") {
+            std::fs::copy(entry.path(), kept.join(entry.file_name())).expect("copy");
+        }
+    }
+    first.state.close_vault();
+    for entry in std::fs::read_dir(&kept).expect("kept") {
+        let entry = entry.expect("entry");
+        std::fs::copy(entry.path(), marker.join(entry.file_name())).expect("restore");
+    }
+
+    // Skipped checks are counted too: this says when the first one has given up.
+    let ended = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&ended);
+    let open = Open::in_dir(
+        first.dir,
+        OpenHooks {
+            folder_timing: Some((EVERY, Duration::from_secs(30))),
+            after_check: Some(Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..OpenHooks::default()
+        },
+        |state| state.with_check_timing(Duration::from_secs(5), Duration::ZERO),
+    );
+    open.move_away();
+    open.lost(VaultFolderProblem::Missing);
+    wait_until("the first check", || ended.load(Ordering::SeqCst) > 0);
+    assert_eq!(open.state.index_checks_run(), 0, "checked a lost folder");
+
+    open.move_back();
+    open.back();
+    wait_until("the check", || open.state.index_checks_run() > 0);
 }

@@ -242,6 +242,25 @@ impl Extraction {
         }
     }
 
+    /// [`Extraction::pause`] that waits for nothing: for a lost vault folder (#399),
+    /// where a worker thread may be stuck on a drive that does not answer.
+    pub(crate) fn pause_aside(&self) {
+        let running = {
+            let mut inner = self.lock();
+            inner.paused = true;
+            inner.running.take()
+        };
+        if let Some(running) = running {
+            let spawned = std::thread::Builder::new()
+                .name("serat-extract-stop".to_owned())
+                .spawn(move || running.queue.shutdown());
+            if let Err(err) = spawned {
+                // The closure, and the queue in it, was dropped, which stops the queue.
+                eprintln!("serat: extraction was stopped without a thread of its own: {err}");
+            }
+        }
+    }
+
     pub(crate) fn resume(&self) {
         self.lock().paused = false;
     }

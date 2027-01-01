@@ -7,9 +7,10 @@
 //! once a second and carries out what follows.
 //!
 //! Two threads, because a stat on a dead network share can hang. The **prober** does the
-//! asking, one check at a time. The **watch** never touches the vault's disk: it waits for
-//! the answer, says `not_answering` when none has come in time, and acts. Neither is ever
-//! joined, so a close does not wait for a check that hangs.
+//! asking, one check at a time. The **watch** waits for the answer, says `not_answering`
+//! when none has come in time, and acts; it reads the vault only on a return, to compare
+//! the open notes. Neither is ever joined, so a close does not wait for a check that
+//! hangs.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -52,6 +53,8 @@ pub(crate) struct Parts {
     pub(crate) restart: Box<dyn Fn() -> Option<RestartParts> + Send>,
     pub(crate) slot: Weak<Mutex<Option<serat_index::IndexHandle>>>,
     pub(crate) detached: Arc<DetachedWriters>,
+    /// A test's stand-in for a drive that does not let an index handle go.
+    pub(crate) before_drop: Option<ProbeHook>,
 }
 
 /// The open vault's end of the watch. Dropping it ends both threads.
@@ -240,14 +243,14 @@ impl Watch {
             return;
         }
         parts.search.suspend();
-        parts.extraction.pause();
+        parts.extraction.pause_aside();
         let handle = self
             .parts
             .slot
             .upgrade()
             .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take());
         if let Some(handle) = handle {
-            drop_aside(handle, &self.parts.detached, &vault);
+            drop_aside(handle, &self.parts, &vault);
         }
         if !matches!(publisher.status().state, IndexState::Unavailable { .. }) {
             let message = match problem {
@@ -292,7 +295,11 @@ impl Watch {
         publisher.set_vault_folder(None);
         // Starts the new watch, after which the vault thread compares the tree, the index
         // and the open notes; then the index.
-        restart_index(&parts, SeratIndexOpen::default(), identity);
+        // A dropped handle that has not finished holds the index: waited for, as at an
+        // opening.
+        let vault = self.parts.vault.upgrade();
+        let earlier = vault.and_then(|v| self.parts.detached.live(v.identity()));
+        restart_index(&parts, SeratIndexOpen::default(), identity, earlier);
         if let Some(tree) = self.parts.tree.upgrade() {
             tree.folder_back();
         }
@@ -303,11 +310,15 @@ impl Watch {
 /// folder may not be ours. The index is then marked unclean, and the check after the next
 /// opening looks at it. A drop that hangs makes that opening wait, as any detached writer
 /// does.
-fn drop_aside(handle: serat_index::IndexHandle, detached: &DetachedWriters, vault: &Vault) {
-    let registered = Rebuild::register(detached, vault);
+fn drop_aside(handle: serat_index::IndexHandle, parts: &Parts, vault: &Vault) {
+    let registered = Rebuild::register(&parts.detached, vault);
+    let before_drop = parts.before_drop.clone();
     let spawned = std::thread::Builder::new()
         .name("serat-index-drop".to_owned())
         .spawn(move || {
+            if let Some(hook) = before_drop {
+                hook();
+            }
             drop(handle);
             drop(registered);
         });

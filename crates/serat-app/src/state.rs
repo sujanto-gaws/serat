@@ -540,6 +540,9 @@ pub(crate) struct OpenHooks {
     /// How often the vault folder is asked about, and how long an answer may take.
     #[cfg(test)]
     pub(crate) folder_timing: Option<(std::time::Duration, std::time::Duration)>,
+    /// Runs on the thread that drops a lost folder's index handle, before the drop.
+    #[cfg(test)]
+    pub(crate) folder_drop: Option<crate::folder_watch::ProbeHook>,
     /// Runs on the prober before each check of the vault folder.
     #[cfg(test)]
     pub(crate) folder_probe: Option<crate::folder_watch::ProbeHook>,
@@ -1757,6 +1760,10 @@ impl AppState {
         let probe = self.hooks.folder_probe.clone();
         #[cfg(not(test))]
         let probe = None;
+        #[cfg(test)]
+        let before_drop = self.hooks.folder_drop.clone();
+        #[cfg(not(test))]
+        let before_drop = None;
         crate::folder_watch::FolderWatch::spawn(
             crate::folder_watch::Parts {
                 vault: vault_weak,
@@ -1766,11 +1773,20 @@ impl AppState {
                 restart,
                 slot: slot_weak,
                 detached,
+                before_drop,
             },
             vault.identity(),
             timing,
             probe,
         )
+    }
+
+    /// How many background index checks have looked at the open vault's index.
+    #[cfg(test)]
+    pub(crate) fn index_checks_run(&self) -> u64 {
+        self.open_lock()
+            .as_ref()
+            .map_or(0, |open| open.checks.runs())
     }
 
     /// `read_file`. FR-VLT-02.
@@ -3183,7 +3199,7 @@ impl AppState {
         ) {
             return Ok(());
         }
-        restart_index(&parts, opener, folder);
+        restart_index(&parts, opener, folder, None);
         Ok(())
     }
 
@@ -3509,11 +3525,12 @@ impl RestartParts {
 }
 
 /// Steps 2 to 7 of *Trying an unavailable index again* (architecture 3.4). `folder` is the
-/// identity the vault's folder has now.
+/// identity the vault's folder has now; `earlier`, writers still on the old index.
 pub(crate) fn restart_index<O: IndexOpen>(
     parts: &RestartParts,
     mut opener: O,
     folder: Option<serat_vault::FileIdentity>,
+    earlier: Option<crate::index::DetachedWait>,
 ) {
     let RestartParts {
         vault,
@@ -3543,7 +3560,11 @@ pub(crate) fn restart_index<O: IndexOpen>(
     // #423: somebody asks, or the folder is back, so everything starts afresh.
     indexer.reset_health();
     indexer.owe_rescan();
-    publisher.publish(IndexState::Opening { reason: None });
+    publisher.publish(IndexState::Opening {
+        reason: earlier
+            .as_ref()
+            .map(|_| crate::ipc::OpeningReason::PreviousIndexStillClosing),
+    });
     // After `Opening`: this sends the status again, and it described the old index.
     publisher.set_check_problems(None);
     // A rebuild commits in bulk and announces nothing.
@@ -3557,12 +3578,49 @@ pub(crate) fn restart_index<O: IndexOpen>(
     opener.expect_folder(folder);
     let root = vault.root().to_path_buf();
     let index_dir = index_dir_for(&root);
-    let (slot, publisher_of_actor, epoch) = (
-        Arc::clone(slot),
-        Arc::clone(publisher),
-        Arc::clone(&search.epoch),
-    );
-    let actor_dir = index_dir.clone();
+    let (slot, epoch) = (Arc::clone(slot), Arc::clone(&search.epoch));
+    let Some(earlier) = earlier else {
+        install_actor(cell, publisher, slot, opener, root, index_dir, epoch);
+        return;
+    };
+    let (waiting_cell, waiting_publisher) = (Arc::clone(cell), Arc::clone(publisher));
+    let spawned = std::thread::Builder::new()
+        .name("serat-index-deferred".to_owned())
+        .spawn(move || {
+            while !earlier.done() {
+                // Closed, or lost again: the next return starts its own.
+                if waiting_cell.lock().cancelled || waiting_publisher.vault_folder().is_some() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            waiting_publisher.publish(IndexState::Opening { reason: None });
+            install_actor(
+                &waiting_cell,
+                &waiting_publisher,
+                slot,
+                opener,
+                root,
+                index_dir,
+                epoch,
+            );
+        });
+    if let Err(err) = spawned {
+        eprintln!("serat: the deferred index thread could not start: {err}");
+    }
+}
+
+/// Start an index actor in `cell`, and say so on the status if none can be started.
+fn install_actor<O: IndexOpen>(
+    cell: &ActorCell,
+    publisher: &Arc<Publisher>,
+    slot: IndexHandleSlot,
+    opener: O,
+    root: PathBuf,
+    index_dir: PathBuf,
+    epoch: crate::index::HandleEpoch,
+) {
+    let (publisher_of_actor, actor_dir) = (Arc::clone(publisher), index_dir.clone());
     let installed = cell.install(|| {
         IndexActor::spawn_into(slot, publisher_of_actor, opener, root, actor_dir, epoch)
     });
