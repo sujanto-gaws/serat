@@ -523,6 +523,9 @@ pub(crate) struct OpenHooks {
     /// waits for that thread (task #468).
     #[cfg(test)]
     pub(crate) record_load: Option<(AskHook, std::time::Duration)>,
+    /// In place of [`CLOSE_LIMIT`].
+    #[cfg(test)]
+    pub(crate) close_limit: Option<std::time::Duration>,
     /// In place of [`LAUNCH_WAIT`].
     #[cfg(test)]
     pub(crate) launch_wait: Option<std::time::Duration>,
@@ -780,6 +783,8 @@ pub struct AppState {
     /// a vault nothing will close. Set under `opening`, so a pick either opens first (and
     /// the close that follows takes it down) or finds this set.
     closed_for_exit: std::sync::atomic::AtomicBool,
+    /// When [`CLOSE_LIMIT`] runs out: set by the first that closes.
+    close_by: Mutex<Option<std::time::Instant>>,
     /// Test seam (task #49): a note whose `read_file` sleeps, standing for a slow disk.
     #[cfg(test)]
     pub(crate) slow_read: Mutex<Option<(String, std::time::Duration)>>,
@@ -794,6 +799,13 @@ pub struct AppState {
 /// The bound on the wait for `flush_ack` (`contracts/ipc.rs::CLOSING_FLUSH_DEADLINE_MS`).
 pub const CLOSING_FLUSH_DEADLINE: std::time::Duration =
     std::time::Duration::from_millis(crate::ipc::CLOSING_FLUSH_DEADLINE_MS);
+
+/// Closing has this long in all, from the close request (NFR-REL-01, US-06; task #472;
+/// architecture §3.4): the editor's flush ([`CLOSING_FLUSH_DEADLINE`]), the wait for
+/// `opening`, the vault's close and what `RunEvent::Exit` still does. Past it the window is
+/// destroyed and the process exits with the vault unclosed: the clean-close marker is then
+/// unset and the next open compares mtimes.
+pub const CLOSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// The wait in progress, if any: set only while `flush_ack` can end it. A close and a
 /// vault switch are serialised by `opening`, not by this.
@@ -845,6 +857,33 @@ pub enum FlushOutcome {
     TimedOut,
 }
 
+/// Dropping the state without `close_vault` (a start that failed, a test) still joins the
+/// vault's threads, so it is waited for only as long as a close is (task #472).
+impl Drop for AppState {
+    fn drop(&mut self) {
+        let open = self
+            .open
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(open) = open else {
+            return;
+        };
+        let time_left = self.close_time_left();
+        let (done, dropped) = std::sync::mpsc::channel();
+        // A thread that cannot be had drops the closure, and the vault with it, here.
+        let spawned = std::thread::Builder::new()
+            .name("serat-drop-vault".to_owned())
+            .spawn(move || {
+                drop(open);
+                let _ = done.send(());
+            });
+        if spawned.is_ok() && dropped.recv_timeout(time_left).is_err() {
+            eprintln!("serat: the vault's threads did not stop in time; left behind");
+        }
+    }
+}
+
 impl std::fmt::Debug for AppState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AppState")
@@ -875,6 +914,7 @@ impl AppState {
                 crate::quick_check::MIN_SPACING,
             ),
             closed_for_exit: std::sync::atomic::AtomicBool::new(false),
+            close_by: Mutex::new(None),
             #[cfg(test)]
             slow_read: Mutex::new(None),
             #[cfg(test)]
@@ -917,6 +957,7 @@ impl AppState {
                 crate::quick_check::MIN_SPACING,
             ),
             closed_for_exit: std::sync::atomic::AtomicBool::new(false),
+            close_by: Mutex::new(None),
             #[cfg(test)]
             slow_read: Mutex::new(None),
             #[cfg(test)]
@@ -2919,6 +2960,21 @@ impl AppState {
             .map(Some)
     }
 
+    /// What is left of [`CLOSE_LIMIT`]. The first call starts it: the close request, or
+    /// the exit or the drop that no request came before.
+    pub(crate) fn close_time_left(&self) -> std::time::Duration {
+        let limit = CLOSE_LIMIT;
+        #[cfg(test)]
+        let limit = self.hooks.close_limit.unwrap_or(limit);
+        let now = std::time::Instant::now();
+        let by = *self
+            .close_by
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(now + limit);
+        by.saturating_duration_since(now)
+    }
+
     /// The window's close or the process exit has closed the vault, under `opening`
     /// (task #151 review): from here a chosen folder is not opened.
     pub(crate) fn mark_closed_for_exit(&self) {
@@ -3888,6 +3944,8 @@ fn background_index_check(
 
 mod launch;
 pub use launch::{LAUNCH_WAIT, LaunchOpen};
+#[cfg(test)]
+mod close_tests;
 #[cfg(test)]
 mod launch_tests;
 #[cfg(test)]

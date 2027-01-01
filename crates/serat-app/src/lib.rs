@@ -1055,7 +1055,7 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
         .run(move |_app, event| {
             // Whatever ended the event loop, the index is closed (idempotent).
             if matches!(event, tauri::RunEvent::Exit) {
-                close_with_deadline(&exit_state, EXIT_CLOSE_DEADLINE);
+                close_with_deadline(&exit_state, exit_state.close_time_left());
             }
         });
 
@@ -1067,25 +1067,49 @@ pub fn run(startup: Arc<Startup>, boot: Boot) -> Result<ExitCode, Box<dyn std::e
 
 /// A window close was requested: run the bounded flush and the vault close on a thread
 /// of its own, then `destroy` the window, exactly once however many requests (or racing
-/// vault switches) there were. Returns whether the caller must `prevent_close` (the
-/// thread will close the window itself); `false` (no thread could be had) leaves the
-/// close to proceed, with `RunEvent::Exit` closing the index. Whether there is a vault
-/// to close is decided on the thread, under `opening`: a request during a switch, or a
-/// second one, blocks there and then finds nothing left to do (an immediate close).
+/// vault switches) there were. Returns whether the caller must `prevent_close` (a thread
+/// will close the window itself); `false` (no thread could be had) leaves the close to
+/// proceed, with `RunEvent::Exit` closing the index. Whether there is a vault to close is
+/// decided on the thread, under `opening`: a request during a switch, or a second one,
+/// blocks there and then finds nothing left to do (an immediate close).
+///
+/// The window is destroyed no later than [`state::CLOSE_LIMIT`] after the first request,
+/// whatever the lock or the close is doing (task #472; NFR-REL-01): one thread closes and
+/// another waits for it with that limit.
 pub(crate) fn on_close_requested(
     state: &Arc<AppState>,
     destroy: impl FnOnce() + Send + 'static,
 ) -> bool {
+    // Counted from here, not from when a thread runs.
+    let time_left = state.close_time_left();
     let state = Arc::clone(state);
     std::thread::Builder::new()
         .name("serat-close".to_owned())
         .spawn(move || {
-            {
-                // Whoever holds `opening` runs the whole flush and close; a vault switch
-                // in progress finishes first (lock order: `opening`, then the close wait).
-                let _opening = state.lock_opening();
-                state.close_after_flush(&_opening, state.flush_deadline());
-                state.mark_closed_for_exit();
+            let (done, finished) = std::sync::mpsc::channel();
+            let closing = Arc::clone(&state);
+            let worker = std::thread::Builder::new()
+                .name("serat-close-vault".to_owned())
+                .spawn(move || {
+                    {
+                        // Whoever holds `opening` runs the whole flush and close; a vault
+                        // switch in progress finishes first (lock order: `opening`, then
+                        // the close wait).
+                        let _opening = closing.lock_opening();
+                        closing.close_after_flush(&_opening, closing.flush_deadline());
+                        closing.mark_closed_for_exit();
+                    }
+                    let _ = done.send(());
+                });
+            match worker {
+                Ok(_) => {
+                    if finished.recv_timeout(time_left)
+                        == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    {
+                        eprintln!("serat: the vault did not close in time; closing the window");
+                    }
+                }
+                Err(err) => eprintln!("serat: no thread to close the vault with: {err}"),
             }
             if state.claim_window_destroy() {
                 destroy();
@@ -1103,14 +1127,11 @@ fn opener_plugin<R: tauri::Runtime>() -> impl tauri::plugin::Plugin<R> {
         .build()
 }
 
-/// The longest `RunEvent::Exit` (on the main thread) waits for the vault to close. Past
-/// it the process exits with the vault unclosed: the clean-close marker is then unset
-/// and the next open compares mtimes, which it does anyway.
-const EXIT_CLOSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
-
 /// Close the open vault on a thread of its own and wait for it, but not for ever: the
 /// close joins the vault thread and drains the index writer, either of which could be
-/// slow behind a very large catch-up, and the main thread must not hang at exit.
+/// slow behind a very large catch-up, and the main thread must not hang at exit. Past the
+/// deadline, which is what is left of [`state::CLOSE_LIMIT`], the process exits with the
+/// vault unclosed.
 fn close_with_deadline(state: &Arc<AppState>, deadline: std::time::Duration) {
     let (done, finished) = std::sync::mpsc::channel();
     let closing = Arc::clone(state);
@@ -1127,7 +1148,7 @@ fn close_with_deadline(state: &Arc<AppState>, deadline: std::time::Duration) {
     match spawned {
         Ok(_) => {
             if finished.recv_timeout(deadline).is_err() {
-                eprintln!("serat: the vault did not close within {deadline:?}; exiting anyway");
+                eprintln!("serat: the vault did not close in time; exiting anyway");
             }
         }
         Err(_) => state.close_vault(),
