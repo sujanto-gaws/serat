@@ -1797,14 +1797,14 @@ The command returns after step 6. The rest is the ordinary sequence of an open: 
 
 Serves FR-VLT-01, FR-VLT-04, NFR-REL-01, NFR-USE-02 and NFR-PRF-03; C-02, ADR-0001, ADR-0015, ADR-0016. The code was read at 3f5b0a8.
 
-**What is built (2027-01-01): serat-vault at f2fb769, and serat-app on top of it.** It comes in two cuts (7, below). Neither waits for the owner any more: the owner allowed work on the editor and on saving, except cell editing, before the week with P1 (`docs/01-planning/status-p2-structure.md`, decision 15).
+**What is built (2027-01-01): serat-vault at 354c49f, #455 at b90bf0a, and serat-app on top of them.** It comes in two cuts (7, below). Neither waits for the owner any more: the owner allowed work on the editor and on saving, except cell editing, before the week with P1 (`docs/01-planning/status-p2-structure.md`, decision 15).
 
 - **Built, of the first cut:** in serat-vault the check, made twice by both write paths and by the writers of `.gitignore`, `prefs.json` and `history.json`; folders made only below the root; the token with its thread, its repeats and its removal. In serat-app the check around `create_folder`, and the token's thread started after the watcher. The check in reads (`read`, `read_hydrating`, `diff_against_disk`) and `VaultError::VaultFolder`. serat-index has no part in the first cut and was not changed.
 - **Built, of the second cut, in serat-vault and serat-index:** the check at the end of every walk (9e9891f); at 163aefe the check where a part of a walk cannot be read, *An absence needs a witness* (rule 1), and the end of a build that meets `VaultFolder` (point 2 of #455, below). 163aefe is reviewed with no fault that blocks it, and waits for its prf01 and prf03 numbers.
 - **Built at 1c8aa53, not reviewed yet:** `Vault::ask_folder`, which answers for a lost folder in one look (the check's no, the identity it saw, and the token as found, not found or could not be looked for), and `TokenKeeper::wake`, the wake a save gives, with its pause.
 - **Built at f2fb769, in serat-vault, serat-index and serat-extract:** the question before a walk (rule 1); *Serat does not make its own witness* (rule 1), with `check_folder_and_witness`, asked before the index lock and by the extraction cache; `accept_folder` (rule 6).
 - **Built in serat-app** (`task/p2-399-vault-folder-app`, not reviewed at this head): `IoCause`; `IndexStatus::vault_folder`; the check once a second and `not_answering`; the loss as rule 3 has it; the return, with `ask_folder` and the keeper's wake; the marks of rule 5; the check in the file tree; the refusal of a new note and a new folder; *Try again* meanwhile; `check_folder_and_witness` as the question of an open and a try; `accept_vault_folder` with its access rule.
-- **Not built:** the token's thread in a vault opened without an identity (rule 6), and the rest of #455.
+- **Built since, at 354c49f and b90bf0a:** the token's thread in every vault (rule 6); #455's question before a rebuild stops the writer, in a build where a read ends in `Io`, and before `.serat/` is made anew.
 - **Not built, of the front end:** the page's words and the button *This is my vault*. The test with a real mount has passed in its CI step on Ubuntu at 9e9891f.
 
 **Measured** on Linux 6.18 with a small program around `notify` 8.2.0, SQLite 3.55 and mounts in a namespace of their own:
@@ -1919,7 +1919,7 @@ Tests, in serat-vault, each red without its rule. The token cannot be written in
 | The `.gitignore` offer (`append_gitignore_entry`) | The check before it reads, and again directly before the rename: in an empty folder a missing file looks the same twice. At a no: `Io`, nothing written, and the offer stays | First |
 | `.serat/prefs.json` (the declined offer) and `.serat/history.json` (the switcher) | The check before `.serat/` is created, and before the rename. At a no the declined offer answers `Io`, and the offer comes again. The history stays in memory and goes with the next write | First |
 | The token file | Rule 4 | First |
-| The index lock, a rebuild, and what the index writes | *Trying an unavailable index again*, its question before each attempt and under the lock, at an open and at a try. A rebuild while the index is in use (after the background check finds damage) does not ask yet: *Two gaps*, after rule 3, has the rule. Rule 3 keeps it from starting while the folder is lost | #394 (built); the rebuild in use: #455 |
+| The index lock, a rebuild, and what the index writes | *Trying an unavailable index again*, its question before each attempt and under the lock, at an open and at a try. A rebuild while the index is in use asks too (#455; *Two gaps*, after rule 3, has the rule). Rule 3 keeps it from starting while the folder is lost | #394 (built); the rebuild in use: #455 (built) |
 | The extraction cache | The check before it creates a folder | Second |
 | P2: `write_field` and its copy in `.serat/prewrite/` (ADR-0008 Amendment 1) | As the two write paths above, for the copy and for the note | With C.1 |
 
